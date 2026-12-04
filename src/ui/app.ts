@@ -10,11 +10,21 @@ import { SceneView, STATE_COLORS } from "../render/scene";
 import { fingerprint } from "../sim/fingerprint";
 import { productivity, TIME_GROUPS } from "../sim/productivity";
 import { describeTask, jobTaskId, Simulation } from "../sim/simulation";
-import { DT, type DecisionRequest, type Machine, type SimEvent } from "../sim/types";
+import { DT, type DecisionRequest, type EventKind, type Machine, type SimEvent } from "../sim/types";
 import { fmtTime, h, renderIf } from "./dom";
 
 type Tool = "select" | "person" | "debris" | "break";
 type Tab = "events" | "decisions" | "productivity" | "about";
+
+/** Event log filters: which event kinds each one shows (null = everything). */
+const EVENT_FILTERS = {
+  all: null,
+  mission: ["plan", "task", "auction"],
+  decisions: ["decision", "operator"],
+  traffic: ["traffic"],
+  safety: ["safety", "perception", "warning"],
+} satisfies Record<string, EventKind[] | null>;
+type EventFilter = keyof typeof EVENT_FILTERS;
 
 const PRESETS = [
   "Haul 240 t of gravel from pile A to the crusher with 4 trucks, then park.",
@@ -60,6 +70,7 @@ export class App {
   private last = performance.now();
   private tool: Tool = "select";
   private tab: Tab = "events";
+  private eventFilter: EventFilter = "all";
   private replay: { rec: Recording; index: number } | null = null;
   private planning = false;
   private lastPanel = 0;
@@ -755,10 +766,17 @@ export class App {
   private refreshTab(): void {
     const body = this.el.tabBody as HTMLElement & { _key?: string };
     if (this.tab === "events") {
-      const events = this.sim.events.slice(-120);
-      const key = `ev:${this.sim.events.length}:${events.at(-1)?.tick ?? 0}`;
+      const kinds: readonly EventKind[] | null = EVENT_FILTERS[this.eventFilter];
+      const events = (kinds ? this.sim.events.filter((e) => kinds.includes(e.kind)) : this.sim.events).slice(-120);
+      const key = `ev:${this.eventFilter}:${this.sim.events.length}:${events.at(-1)?.tick ?? 0}`;
       const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 30;
-      renderIf(body, key, () => events.map((e) => this.renderEvent(e)));
+      const filters = h(
+        "div.event-filters",
+        ...(Object.keys(EVENT_FILTERS) as EventFilter[]).map((f) =>
+          h(`button.chip${f === this.eventFilter ? ".on" : ""}`, { on: { click: () => ((this.eventFilter = f), (body._key = ""), this.refreshTab()) } }, f),
+        ),
+      );
+      renderIf(body, key, () => [filters, ...(events.length ? events.map((e) => this.renderEvent(e)) : [h("div.small.muted", "Nothing of this kind yet.")])]);
       if (atBottom) body.scrollTop = body.scrollHeight;
     } else if (this.tab === "decisions") {
       const key = `dec:${this.host.decisions.length}:${this.sim.decisionLog.length}:${JSON.stringify(this.host.stats)}`;
