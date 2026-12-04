@@ -72,6 +72,7 @@ export class SceneView {
   selected: string | null = null;
   follow = false;
   private zoomTarget: number | null = null;
+  private framed = false;
 
   private sim: Simulation;
   private terrain!: TerrainView;
@@ -114,7 +115,7 @@ export class SceneView {
     this.controls.enableDamping = true;
     this.controls.maxPolarAngle = 1.32;
     this.controls.minDistance = 6;
-    this.controls.maxDistance = 90;
+    this.controls.maxDistance = 140;
     this.controls.addEventListener("start", () => (this.zoomTarget = null));
     this.controls.update();
 
@@ -298,6 +299,10 @@ export class SceneView {
     this.labels.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    if (!this.framed) {
+      this.framed = true;
+      this.resetCamera();
+    }
   }
 
   // ----------------------------------------------------------------- frame
@@ -580,8 +585,10 @@ export class SceneView {
     this.camera.position.add(delta);
   }
 
+  /** Frame the whole site; narrow (portrait) views back off and look down more steeply. */
   resetCamera(): void {
-    this.camera.position.set(24, 30, 50);
+    const k = this.camera.aspect >= 1.2 ? 1 : Math.max(1, 1.6 / this.camera.aspect);
+    this.camera.position.set(24, 30 * k, 15 + 35 * Math.min(k, 1.3));
     this.controls.target.set(24, 0, 15);
     this.controls.update();
   }

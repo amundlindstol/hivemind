@@ -816,3 +816,116 @@ table.grid td.wrap {
     grid-template-columns: 280px minmax(0, 1fr);
   }
 }
+
+/* --- phones: one scrolling column, the 3D view first --- */
+@media (max-width: 760px) {
+  html,
+  body {
+    height: auto;
+    overflow: auto;
+  }
+  #app {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+  }
+  .topbar {
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    gap: 6px 8px;
+    position: sticky;
+    top: 0;
+    z-index: 30;
+  }
+  .topbar .spacer,
+  .brand small,
+  .group > label {
+    display: none;
+  }
+  .view {
+    order: 1;
+    flex: none;
+    height: 64vh;
+    min-height: 380px;
+  }
+  .left {
+    order: 2;
+  }
+  .right {
+    order: 3;
+    display: block;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .bottom {
+    order: 4;
+    height: 60vh;
+  }
+  .panel {
+    overflow: visible;
+  }
+  .left {
+    border-right: 0;
+  }
+  .tool-hint,
+  .legend {
+    display: none;
+  }
+  .toolbar .tool-hint[style*="block"] {
+    display: block;
+    max-width: calc(100vw - 20px) !important;
+    font-size: 12px !important;
+  }
+  .tools {
+    flex-wrap: wrap;
+    max-width: calc(100vw - 20px);
+  }
+  .layers {
+    top: auto;
+    bottom: 62px;
+    left: 8px;
+    right: 8px;
+    max-width: none;
+    justify-content: flex-start;
+  }
+  .hud {
+    left: 8px;
+    bottom: 8px;
+  }
+  .hud .metric:nth-child(n + 4) {
+    display: none;
+  }
+  .operator {
+    top: 56px;
+    width: calc(100% - 16px);
+  }
+  .intro {
+    position: fixed;
+  }
+  .intro .card {
+    max-height: 88vh;
+    overflow: auto;
+    padding: 16px;
+  }
+}
+@media (max-width: 760px) {
+  .topbar {
+    position: static;
+  }
+  .seg button[data-speed="0.5"],
+  .clock {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .layers button {
+    padding: 2px 7px;
+    font-size: 11px;
+  }
+  .layers {
+    bottom: 58px;
+  }
+  .metric b {
+    font-size: 14px;
+  }
+}
