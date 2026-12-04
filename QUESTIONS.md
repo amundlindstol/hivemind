@@ -38,8 +38,9 @@ cleanly without a key, but no real call was made.
 The front end is static (Vite build). The API is one small Node process.
 
 - **Default:** nothing deployed. The build serves `dist/` from the same Node server
-  (`npm run build && npm run start:api`), so any single-container host works
-  (Fly.io, Railway, Render, a small VPS). A static-only deploy (GitHub Pages,
+  (`npm run build && npm start`), so any single-container host works
+  (Fly.io, Railway, Render, a small VPS). There's a `Dockerfile` for that (tested:
+  builds, serves the app and the API on port 8787). A static-only deploy (GitHub Pages,
   Netlify) also works: the UI falls back to offline mode when `/api` is missing.
 - **Ready to go:** `.github/workflows/pages.yml` deploys the static, offline-mode
   demo to GitHub Pages. It only runs when you start it by hand (Actions tab → "Deploy

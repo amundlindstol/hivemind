@@ -60,7 +60,12 @@ itself from a validated site brief, rate-limits per IP and has a daily cap. Behi
 reverse proxy, set `TRUST_PROXY=1` so the limiter sees the real client address.
 
 Production: `npm run build && npm start` serves the built app and the API from one
-Node process.
+Node process. Or as a container:
+
+```bash
+docker build -t hivemind .
+docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8787
+```
 
 ### Things to try
 
