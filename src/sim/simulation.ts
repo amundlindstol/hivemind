@@ -408,10 +408,28 @@ export class Simulation {
   }
 
   /**
-   * A task nobody can do (every capable machine broken) shouldn't look like it's just slow.
-   * Say so on the task once, and clear the note when a machine is repaired.
+   * A task nobody can do shouldn't look like it's just slow. Two causes are detected:
+   * every capable machine is broken, or a broken machine blocks the only route (e.g. a
+   * hauler dead on the one-lane ramp). The note is set once and cleared after a repair.
    */
   private noteStall(t: TaskRuntime): void {
+    const STALL = "stalled: ";
+    // Route checks run A*, so only re-evaluate twice a second; the note persists in between.
+    if (this.tick % 5 !== 0) return;
+    const reason = this.stallReason(t);
+    if (reason) {
+      const note = `${STALL}${reason}`;
+      if (t.note !== note) {
+        t.note = note;
+        this.log("task", `Task ${t.spec.id} is ${note}`);
+      }
+    } else if (t.note.startsWith(STALL)) {
+      t.note = "";
+      this.log("task", `Task ${t.spec.id} can continue.`);
+    }
+  }
+
+  private stallReason(t: TaskRuntime): string | null {
     // Each role needs at least one working machine of one of its kinds. Excavators can load trucks too.
     const roles: Partial<Record<TaskSpec["kind"], Array<{ role: string; kinds: Machine["kind"][] }>>> = {
       haul: [
@@ -421,19 +439,35 @@ export class Simulation {
       clear: [{ role: "excavator", kinds: ["excavator"] }],
     };
     const need = roles[t.spec.kind];
-    if (!need) return;
+    if (!need) return null;
     const missing = need.filter((r) => this.machines.every((m) => !r.kinds.includes(m.kind) || m.broken)).map((r) => r.role);
-    const STALL = "stalled: ";
-    if (missing.length) {
-      const note = `${STALL}no working ${missing.join(", no working ")}. Repair one or cancel the mission.`;
-      if (t.note !== note) {
-        t.note = note;
-        this.log("task", `Task ${t.spec.id} is stalled: no working ${missing.join(" and no working ")}.`);
+    if (missing.length) return `no working ${missing.join(", no working ")}. Repair one or cancel the mission.`;
+
+    if (t.spec.kind !== "haul") return null;
+    const broken = this.machines.filter((m) => m.broken && !m.spec.flies);
+    if (!broken.length) return null;
+    const pile = this.pile(t.spec.from);
+    const dump = this.dump(t.spec.to);
+    if (!pile || !dump) return null;
+    const brokenAt = new Map(broken.map((m) => [cellKey(m.cell.x, m.cell.y), m.id]));
+    const blockers = new Set<string>();
+    const check = (from: Cell, to: Cell) => {
+      const base = (x: number, y: number) => !this.world.believedPassable(x, y) || (this.noGo.has(cellKey(x, y)) && !(x === to.x && y === to.y));
+      if (!findPath(this.world.known, from, to, { isBlocked: base })) return; // blocked anyway: not the broken machines' fault
+      if (findPath(this.world.known, from, to, { isBlocked: (x, y) => base(x, y) || brokenAt.has(cellKey(x, y)) })) return;
+      // Which broken machines matter: those whose removal alone reopens the route.
+      for (const [k, id] of brokenAt) {
+        const others = (x: number, y: number) => base(x, y) || (brokenAt.has(cellKey(x, y)) && cellKey(x, y) !== k);
+        if (findPath(this.world.known, from, to, { isBlocked: others })) blockers.add(id);
       }
-    } else if (t.note.startsWith(STALL)) {
-      t.note = "";
-      this.log("task", `Task ${t.spec.id} can continue.`);
-    }
+      if (!blockers.size) for (const id of brokenAt.values()) blockers.add(id);
+    };
+    check(pile.def.truckSpot, dump.def.dumpSpot);
+    const truck = this.machines.find((m) => m.kind === "truck" && !m.broken);
+    if (truck && !blockers.size) check(truck.cell, pile.def.truckSpot);
+    if (!blockers.size) return null;
+    const ids = [...blockers].sort();
+    return `broken ${ids.join(" and ")} ${ids.length > 1 ? "block" : "blocks"} the only route. Repair or recover ${ids.length > 1 ? "them" : "it"}.`;
   }
 
   private finishTask(t: TaskRuntime, note: string): void {

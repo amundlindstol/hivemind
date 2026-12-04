@@ -100,3 +100,13 @@ makes sense. Rockfall questions never expire.
   log that the hazard cleared, so the operator still sees what happened.
 - **Question:** would Hive's operators expect a timeout that picks a safe action
   (e.g. "wait") after N minutes, or should a stopped machine always need a human?
+
+## 10. Recovering a machine that breaks down on the only route
+
+A hauler that dies on the one-lane ramp blocks pile A completely. The haul task now
+says `stalled: broken T1 blocks the only route. Repair or recover it.`, and the
+other trucks hold off the ramp. Nothing else happens until you repair it.
+
+- **Default:** keep it a human call (Breakdown tool → repair).
+- **Question:** worth modelling recovery (another machine tows it off the route,
+  slowly), or raising it as an operator card instead of a task note?

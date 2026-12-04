@@ -145,6 +145,25 @@ describe("stalled tasks", () => {
     for (let i = 0; i < 20; i++) sim.step();
     expect(t.note).not.toMatch(/stalled/);
   });
+
+  it("names a broken machine that blocks the only route", () => {
+    const sim = new Simulation({ seed: 1 });
+    startMission(sim, "Haul 240 t of gravel from pile A to the crusher with 4 trucks");
+    // Run until a truck is on the one-lane ramp (x = 9, y 11..18), then break it there.
+    let victim: string | undefined;
+    for (let i = 0; i < 3000 && !victim; i++) {
+      sim.step();
+      victim = sim.machines.find((m) => m.kind === "truck" && m.cell.x === 9 && m.cell.y >= 12 && m.cell.y <= 17)?.id;
+    }
+    expect(victim).toBeDefined();
+    sim.enqueue({ type: "breakMachine", machineId: victim! });
+    for (let i = 0; i < 20; i++) sim.step();
+    const haul = sim.tasks.find((t) => t.spec.kind === "haul")!;
+    expect(haul.note).toBe(`stalled: broken ${victim} blocks the only route. Repair or recover it.`);
+    sim.enqueue({ type: "repairMachine", machineId: victim! });
+    for (let i = 0; i < 20; i++) sim.step();
+    expect(haul.note).not.toMatch(/stalled/);
+  });
 });
 
 describe("operator hand-overs", () => {
