@@ -442,6 +442,7 @@ export class App {
     this.replay = null;
     this.host.replaying = false;
     this.sim = new Simulation({ seed });
+    this.firstDelivery.clear();
     this.host.attach(this.sim);
     this.host.traces.length = 0;
     this.host.decisions.length = 0;
