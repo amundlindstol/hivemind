@@ -1,0 +1,48 @@
+/**
+ * Small seeded PRNG (mulberry32). The whole simulation draws randomness from
+ * one of these so that a run is fully reproducible from (seed, commands).
+ */
+export class Rng {
+  private state: number;
+
+  constructor(seed: number) {
+    this.state = seed >>> 0;
+  }
+
+  /** Uniform float in [0, 1). */
+  next(): number {
+    this.state = (this.state + 0x6d2b79f5) >>> 0;
+    let t = this.state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+
+  range(min: number, max: number): number {
+    return min + (max - min) * this.next();
+  }
+
+  int(minInclusive: number, maxExclusive: number): number {
+    return Math.floor(this.range(minInclusive, maxExclusive));
+  }
+
+  chance(p: number): boolean {
+    return this.next() < p;
+  }
+
+  pick<T>(items: readonly T[]): T {
+    if (items.length === 0) throw new Error("pick from empty array");
+    return items[this.int(0, items.length)] as T;
+  }
+
+  /** Approximately normal via sum of uniforms; good enough for sensor noise. */
+  gaussian(mean = 0, std = 1): number {
+    let s = 0;
+    for (let i = 0; i < 6; i++) s += this.next();
+    return mean + (s - 3) * std * Math.SQRT2;
+  }
+
+  getState(): number {
+    return this.state;
+  }
+}

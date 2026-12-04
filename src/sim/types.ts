@@ -1,0 +1,231 @@
+/** Core simulation types shared by the sim, the AI host and the renderer. */
+import type { Cell, Vec2 } from "./grid";
+import type { MaterialKind } from "./site";
+import type { MissionPlan, TaskSpec } from "../ai/schema";
+
+export const TICK_HZ = 10;
+export const DT = 1 / TICK_HZ;
+
+export type MachineKind = "loader" | "truck" | "excavator" | "drone";
+
+export type MachineState =
+  | "idle"
+  | "driving"
+  | "queued"
+  | "waiting_load"
+  | "loading"
+  | "dumping"
+  | "digging"
+  | "flying"
+  | "parked"
+  | "estop"
+  | "awaiting_decision"
+  | "awaiting_operator"
+  | "broken";
+
+export interface MachineSpec {
+  kind: MachineKind;
+  /** Top speed in m/s, empty / loaded. */
+  speed: number;
+  speedLoaded: number;
+  /** Tonnes (trucks: bed capacity, loaders/excavators: bucket). */
+  capacity: number;
+  /** Seconds for one bucket cycle (loaders/excavators) or one tip (trucks). */
+  cycleSeconds: number;
+  /** Sensor range in cells and field of view in radians. */
+  sensorRange: number;
+  sensorFov: number;
+  flies: boolean;
+}
+
+export interface Load {
+  material: MaterialKind;
+  tonnes: number;
+}
+
+/** Joint positions the renderer animates. All in 0..1. */
+export interface Articulation {
+  bucket: number;
+  arm: number;
+  bed: number;
+  swing: number;
+}
+
+export type Job =
+  | { type: "haul"; taskId: string; pileId: string; dumpId: string; phase: "to_pile" | "loading" | "to_dump" | "dumping"; timer: number }
+  | { type: "dispose"; dumpId: string; phase: "to_dump" | "dumping"; timer: number }
+  | { type: "serve"; pileId: string; phase: "to_spot" | "working"; timer: number }
+  | { type: "clear"; taskId: string; targetId: string; phase: "to_spot" | "digging"; progress: number }
+  | { type: "survey"; taskId: string; waypoints: Vec2[]; index: number }
+  | { type: "patrol"; waypoints: Vec2[]; index: number }
+  | { type: "park"; taskId: string | null; spot: Cell };
+
+export interface Machine {
+  id: string;
+  name: string;
+  kind: MachineKind;
+  spec: MachineSpec;
+  /** Continuous position in cell units (cell centre = x + 0.5). */
+  pos: Vec2;
+  heading: number;
+  speed: number;
+  /** Height for drones (render only). */
+  altitude: number;
+  /** Cell currently occupied (reserved). */
+  cell: Cell;
+  path: Cell[];
+  pathIndex: number;
+  goal: Cell | null;
+  /** Temporary pull-aside target used to break deadlocks. */
+  yieldTarget: Cell | null;
+  state: MachineState;
+  job: Job | null;
+  load: Load | null;
+  art: Articulation;
+  home: Cell;
+  broken: boolean;
+  /** Safety layer output: 0 = stop, 1 = full speed. */
+  safetyFactor: number;
+  estopTicks: number;
+  clearTicks: number;
+  waitTicks: number;
+  idleTicks: number;
+  replanCooldown: number;
+  /** Path was computed against this map version. */
+  mapVersion: number;
+  pendingDecision: string | null;
+  /** Ticks until a decision of this kind may be asked again. */
+  decisionCooldown: Partial<Record<DecisionKind, number>>;
+  /** Temporary extra obstacles chosen by decisions (cell keys -> expiry tick). */
+  avoid: Map<number, number>;
+  /** Last human-readable explanation of what the machine is doing. */
+  thought: string;
+  stats: { distance: number; tonnes: number; trips: number; estops: number };
+}
+
+export type TaskStatus = "blocked" | "open" | "active" | "done" | "failed" | "cancelled";
+
+export interface TaskRuntime {
+  spec: TaskSpec;
+  status: TaskStatus;
+  /** 0..1 */
+  progress: number;
+  delivered: number;
+  inFlight: number;
+  assignees: string[];
+  note: string;
+  startedTick: number | null;
+  doneTick: number | null;
+}
+
+export interface Mission {
+  id: string;
+  prompt: string;
+  plan: MissionPlan;
+  source: string;
+  startedTick: number;
+  doneTick: number | null;
+}
+
+export type DetectionClass = "person" | "debris" | "unknown";
+
+export interface Track {
+  id: string;
+  cls: DetectionClass;
+  pos: Vec2;
+  confidence: number;
+  hits: number;
+  firstTick: number;
+  lastTick: number;
+  seenBy: string[];
+  /** Weights per class for classification fusion. */
+  votes: Record<DetectionClass, number>;
+}
+
+export interface Person {
+  id: string;
+  pos: Vec2;
+  heading: number;
+  target: Vec2;
+  pause: number;
+  speed: number;
+}
+
+export type DecisionKind = "hazard_response" | "unknown_object" | "blocked_route";
+
+export const DECISION_OPTIONS = {
+  hazard_response: ["wait", "reroute", "request_operator"],
+  unknown_object: ["treat_as_obstacle", "proceed_slowly", "request_operator"],
+  blocked_route: ["reroute", "request_clearing", "wait", "request_operator"],
+} as const satisfies Record<DecisionKind, readonly string[]>;
+
+export type DecisionChoice<K extends DecisionKind = DecisionKind> = (typeof DECISION_OPTIONS)[K][number];
+
+export type ContextValue = number | string | boolean;
+
+export interface DecisionRequest {
+  id: string;
+  tick: number;
+  machineId: string;
+  kind: DecisionKind;
+  question: string;
+  options: readonly string[];
+  context: Record<string, ContextValue>;
+  /** Track or target this decision is about. */
+  subject: string | null;
+  status: "pending" | "operator" | "resolved";
+}
+
+export type ProviderName = "rules" | "claude" | "jev" | "operator" | "replay";
+
+export interface DecisionResult {
+  requestId: string;
+  choice: string;
+  confidence: number;
+  rationale: string;
+  provider: ProviderName;
+  latencyMs: number;
+}
+
+export type EventKind =
+  | "info"
+  | "plan"
+  | "task"
+  | "auction"
+  | "safety"
+  | "decision"
+  | "operator"
+  | "perception"
+  | "traffic"
+  | "warning";
+
+export interface SimEvent {
+  tick: number;
+  kind: EventKind;
+  machineId?: string;
+  text: string;
+}
+
+export type Command =
+  | { type: "applyPlan"; missionId: string; prompt: string; plan: MissionPlan; source: string }
+  | { type: "cancelMission" }
+  | { type: "resolveDecision"; result: DecisionResult }
+  | { type: "spawnPerson"; cell: Cell }
+  | { type: "removePeople" }
+  | { type: "placeDebris"; cell: Cell }
+  | { type: "breakMachine"; machineId: string }
+  | { type: "repairMachine"; machineId: string };
+
+export interface TimedCommand {
+  tick: number;
+  command: Command;
+}
+
+export interface Metrics {
+  tonnesDelivered: number;
+  incidents: number;
+  estops: number;
+  decisions: number;
+  operatorCalls: number;
+  replans: number;
+}
