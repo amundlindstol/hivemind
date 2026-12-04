@@ -438,6 +438,7 @@ export class Simulation {
         { role: "loader or excavator", kinds: ["loader", "excavator"] },
       ],
       clear: [{ role: "excavator", kinds: ["excavator"] }],
+      survey: [{ role: "drone", kinds: ["drone"] }],
     };
     const need = roles[t.spec.kind];
     if (!need) return null;
@@ -739,6 +740,8 @@ export class Simulation {
     if (m.broken) {
       m.state = "broken";
       m.speed = 0;
+      // A failed drone does a controlled emergency landing where it is.
+      if (m.spec.flies && m.altitude > 0) m.altitude = Math.max(0, m.altitude - 0.02);
       return;
     }
     if (m.pendingDecision) {
