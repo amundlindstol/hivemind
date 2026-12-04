@@ -23,7 +23,17 @@ for (let seed = 1; seed <= n; seed++) {
   // Every third seed, the operator changes their mind mid-run: cancel and start another mission.
   const switchAt = seed % 3 === 0 ? r.int(10, 60) * 50 : -1;
   let done = false;
+  // Invariant: an open haul task never goes long without a delivery unless its note says why.
+  const lastProgress = new Map<string, { tick: number; delivered: number }>();
+  let silentStall = "";
   for (let t = 0; t < 20000 && !done; t += 50) {
+    for (const task of sim.tasks) {
+      if (task.spec.kind !== "haul" || (task.status !== "open" && task.status !== "active")) continue;
+      const k = `${sim.mission?.id}:${task.spec.id}`;
+      const lp = lastProgress.get(k);
+      if (!lp || task.delivered > lp.delivered || task.note.startsWith("stalled")) lastProgress.set(k, { tick: sim.tick, delivered: task.delivered });
+      else if (sim.tick - lp.tick > 3600 && !silentStall) silentStall = `${task.spec.id} no delivery for 6 min at t=${sim.seconds.toFixed(0)}s, no explanation`;
+    }
     if (t === switchAt) {
       // Half of them cancel first; the others replace the running mission directly.
       if (seed % 6 !== 0) sim.enqueue({ type: "cancelMission" });
@@ -48,7 +58,7 @@ for (let seed = 1; seed <= n; seed++) {
       sim.enqueue({ type: "breakMachine", machineId: m.id });
       events.push(`break ${m.id}@${t}`);
       const id = m.id;
-      setTimeoutTick.push([t + 600, id]);
+      setTimeoutTick.push([t + 50 * r.int(12, 60), id]);
     }
     for (const [tt, id] of setTimeoutTick) if (tt === t) sim.enqueue({ type: "repairMachine", machineId: id });
     if (t === 9000) sim.enqueue({ type: "removePeople" });
@@ -57,8 +67,9 @@ for (let seed = 1; seed <= n; seed++) {
   }
   setTimeoutTick.length = 0;
   totalIncidents += sim.metrics.incidents;
-  const status = done ? "ok " : "STUCK";
-  if (!done) fails++;
+  const status = !done ? "STUCK" : silentStall ? "SLOW " : "ok ";
+  if (!done || silentStall) fails++;
+  if (silentStall) console.log(`   silent stall: ${silentStall}`);
   console.log(`seed ${seed} ${status} t=${sim.seconds.toFixed(0)}s delivered=${sim.metrics.tonnesDelivered} inc=${sim.metrics.incidents} dec=${sim.metrics.decisions} op=${sim.metrics.operatorCalls} ${events.join(" ")}`);
   if (!done) {
     for (const t of sim.tasks) console.log(`   ${t.spec.id} ${t.status} ${t.delivered}/${(t.spec as any).tonnes ?? ""} ${t.note}`);
