@@ -1174,8 +1174,13 @@ export class Simulation {
     // Between cells: keep moving toward the next centre.
     const next = m.path[m.pathIndex + 1];
     if (!next) {
-      // Path ends here but we are not at the goal centre: glide to centre.
-      return this.moveToward(m, cellCenter(m.cell)) ? "arrived" : "moving";
+      // Path ends here: glide to the cell centre. Only that counts as arriving if this cell is the goal;
+      // otherwise the path is a leftover from an earlier job (e.g. after a mission was cancelled mid-drive)
+      // and the next call, now at a centre, plans a fresh one.
+      if (!this.moveToward(m, cellCenter(m.cell))) return "moving";
+      if (atGoal) return "arrived";
+      m.path = [];
+      return "moving";
     }
     const holdsNext = this.traffic.ownerOf(next.x, next.y) === m.id;
     if (!holdsNext) {

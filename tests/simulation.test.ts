@@ -170,3 +170,22 @@ describe("operator hand-overs", () => {
     expect(sim.events.some((e) => e.text.includes(`withdraws ${req!.id}`))).toBe(true);
   });
 });
+
+describe("cancel and restart", () => {
+  it("finishes a new mission after cancelling one mid-trip", () => {
+    // Regression: a truck holding the finished path of its previous job counted as
+    // "arrived" at the new pile and waited there for a loader forever.
+    for (const seed of [4, 7, 12]) {
+      const sim = new Simulation({ seed });
+      startMission(sim, "Haul 240 t of gravel from pile A to the crusher with 4 trucks", "M1");
+      for (let i = 0; i < 300 + seed * 97; i++) sim.step();
+      sim.enqueue({ type: "cancelMission" });
+      for (let i = 0; i < 50; i++) sim.step();
+      startMission(sim, "Move 120 t of sand from pile B to the spoil dump", "M2");
+      sim.step();
+      for (let i = 0; i < 6000 && sim.mission?.doneTick == null; i++) sim.step();
+      expect(sim.mission?.id).toBe("M2");
+      expect(sim.tasks.find((t) => t.spec.kind === "haul")?.status).toBe("done");
+    }
+  });
+});
