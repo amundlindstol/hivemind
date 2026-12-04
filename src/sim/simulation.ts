@@ -490,14 +490,7 @@ export class Simulation {
     // 3) Haul trips -> trucks.
     const haulTasks = open.filter((t) => t.spec.kind === "haul");
     const trucks = this.machines.filter((m) => m.kind === "truck" && this.isAvailable(m));
-    for (const tr of trucks) {
-      if (tr.load) {
-        // Leftover load from an aborted trip: dispose of it first.
-        const dump = this.dumps.find((d) => d.def.accepts.includes(tr.load!.material)) ?? this.dumps[0]!;
-        tr.job = { type: "dispose", dumpId: dump.def.id, phase: "to_dump", timer: 0 };
-        tr.thought = `Carrying ${tr.load.tonnes.toFixed(0)} t from an aborted trip; tipping it at ${dump.def.name}.`;
-      }
-    }
+    for (const tr of trucks) if (tr.load) this.disposeLeftover(tr);
     const bidders = trucks.filter((t) => !t.job || t.job.type === "park");
     interface Bid {
       truck: Machine;
@@ -596,9 +589,21 @@ export class Simulation {
     }
   }
 
+  /** Leftover load from an aborted trip: tip it at a dump that accepts it before doing anything else. */
+  private disposeLeftover(tr: Machine): void {
+    const load = tr.load!;
+    const dump = this.dumps.find((d) => d.def.accepts.includes(load.material)) ?? this.dumps[0]!;
+    tr.job = { type: "dispose", dumpId: dump.def.id, phase: "to_dump", timer: 0 };
+    tr.thought = `Carrying ${load.tonnes.toFixed(0)} t from an aborted trip; tipping it at ${dump.def.name}.`;
+  }
+
   private parkIdle(): void {
     for (const m of this.machines) {
       if (m.job || m.broken || m.pendingDecision) continue;
+      if (m.load && m.kind === "truck") {
+        this.disposeLeftover(m);
+        continue;
+      }
       if (m.idleTicks < 40) continue;
       m.job = { type: "park", taskId: null, spot: m.home };
       m.thought = "Nothing to do: returning to my parking spot.";
