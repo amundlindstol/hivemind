@@ -69,6 +69,10 @@ Press **Export**, then **Replay…** and pick the downloaded file.
 
 ## If there's time
 
+- **Productivity tab:** tonnes per hour and where each machine's time went. Run
+  the same haul with 2 and with 4 trucks: the verdict moves from truck-bound to
+  balanced, and traffic at the ramp grows.
+
 - `npm run eval`: compare decision engines on 21 labelled situations, including
   *unsafe* answers.
 - `npm run fuzz -- 60`: 60 random seeds of people, rockfalls and breakdowns, 0
