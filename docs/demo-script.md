@@ -1,0 +1,77 @@
+# Demo walkthrough (about 3 minutes)
+
+A route through the app for a screen recording or a live demo. Times are
+approximate. Everything works offline; with an `ANTHROPIC_API_KEY` the planner
+trace shows real LLM attempts and costs.
+
+## 0:00 Set the scene (20 s)
+
+Open the app. Show the quarry, the fleet panel and the empty mission panel.
+
+> "This is a small quarry with a mixed fleet: haul trucks, two wheel loaders, an
+> excavator and a survey drone. They share one map and one goal. I'm the remote
+> operator."
+
+## 0:20 Give a goal in plain language (40 s)
+
+Pick the second preset:
+`Clear the rockfall on the north road and haul 180 t of gravel from pile A to the crusher, then park.`
+
+Point at the **planner trace**: the typed plan, the validator result, the cost.
+
+> "The LLM only produces a typed task graph. A validator checks it against the live
+> site: routes, materials, pile capacity, dependencies. A bad plan is rejected and
+> repaired, never half-executed. Here it worked out that the haul doesn't need to wait
+> for the clearing, because the south road is still open."
+
+Then try `hello`: nothing is sent to the fleet, and the trace explains why.
+
+## 1:00 The fleet runs itself (30 s)
+
+Turn on the **paths** and **reservations** layers. Click a truck to follow it.
+
+> "No AI drives the machines. Trucks bid for trips in an auction, the ramp is a
+> one-lane corridor with right of way for loaded trucks, and cells are reserved so
+> machines never share one."
+
+Point at the haul task's progress bar and ETA.
+
+## 1:30 Perception and safety (40 s)
+
+Use the **worker** tool to drop a person on the haul road in front of a truck.
+
+> "Nobody told the fleet about this person: it has to see them. Cyan rings are what
+> the fleet believes. The safety layer is deterministic and always wins: the truck
+> stops. If the stop drags on, the truck asks a typed question: wait, reroute or call
+> the operator?"
+
+Open the **Decisions** tab: engine, confidence, latency, and the rule engine's
+shadow answer.
+
+## 2:10 Exceptions and the operator (40 s)
+
+Use the **rockfall** tool on the north road, then **break** a truck.
+
+> "The first truck to see the rockfall asks whether to reroute or request clearing.
+> The broken truck's trip goes back into the auction. Anything the decision engine
+> isn't confident about lands here as an operator card."
+
+Answer a pink operator card if one appears. Break the excavator too and point at
+the task note: `stalled: no working excavator`. Repair it.
+
+## 2:50 Replay (10 s)
+
+Press **Export**, then **Replay…** and pick the downloaded file.
+
+> "Every AI answer entered the simulation as a timed command, so the whole run
+> replays bit-for-bit without calling a model again. Every surprising behaviour
+> becomes a test case."
+
+## If there's time
+
+- `npm run eval`: compare decision engines on 21 labelled situations, including
+  *unsafe* answers.
+- `npm run fuzz -- 60`: 60 random seeds of people, rockfalls and breakdowns, 0
+  safety incidents.
+- The **Watch the showcase** button runs a scripted 5-minute version of all of the
+  above with captions.

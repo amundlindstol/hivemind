@@ -74,6 +74,8 @@ Node process.
   shadow answer for comparison.
 - **Export / Replay:** download a run, reload, replay it exactly.
 
+A timed walkthrough for a recording or live demo is in [docs/demo-script.md](docs/demo-script.md).
+
 ## Comparing decision engines
 
 `npm run eval` runs every System 1 engine that has a key on 21 hand-labelled
