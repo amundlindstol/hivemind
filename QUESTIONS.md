@@ -48,6 +48,8 @@ The front end is static (Vite build). The API is one small Node process.
 - **Question:** do you want a public link with your API key behind the rate limiter
   (60 requests per IP per hour plus a daily cap), or offline-only for the public
   link and live AI only when you demo it yourself?
+- **If you host it behind a proxy** (Fly, Railway, Render all are), set
+  `TRUST_PROXY=1`, or every visitor shares the proxy's IP and one hourly limit.
 
 ## 5. How "Hive-specific" should the framing be?
 
