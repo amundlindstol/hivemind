@@ -1,0 +1,105 @@
+/** Claude calls: mission planning (System 2) and typed decisions (System 1 alternative). */
+import Anthropic from "@anthropic-ai/sdk";
+import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+import { z } from "zod";
+import type { PlanRequest } from "../src/ai/brief";
+import { DECISION_SYSTEM_PROMPT, makeLlmPlanSchema, plannerSystemPrompt, plannerUserMessage } from "../src/ai/plannerPrompt";
+import { config, costUsd } from "./config";
+import type { DecideRequest } from "./schemas";
+
+let client: Anthropic | null = null;
+const getClient = () => (client ??= new Anthropic({ apiKey: config.anthropicKey, maxRetries: 1, timeout: 30_000 }));
+
+export interface Usage {
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number | null;
+  latencyMs: number;
+}
+
+export class UpstreamError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+function mapError(e: unknown): never {
+  if (e instanceof Anthropic.RateLimitError) throw new UpstreamError("Claude is rate limited; try again shortly.", 429);
+  if (e instanceof Anthropic.AuthenticationError) throw new UpstreamError("The server's Anthropic API key is invalid.", 502);
+  if (e instanceof Anthropic.BadRequestError) throw new UpstreamError(`Claude rejected the request: ${e.message}`, 502);
+  if (e instanceof Anthropic.APIError) throw new UpstreamError(`Claude API error ${e.status ?? ""}: ${e.message}`, 502);
+  if (e instanceof Anthropic.APIConnectionError) throw new UpstreamError("Could not reach the Claude API.", 504);
+  throw e;
+}
+
+export async function planWithClaude(req: PlanRequest): Promise<{ plan: unknown; usage: Usage }> {
+  const started = Date.now();
+  const schema = makeLlmPlanSchema(req.brief);
+  try {
+    const res = await getClient().messages.parse({
+      model: config.plannerModel,
+      max_tokens: 4000,
+      system: plannerSystemPrompt(req.brief),
+      messages: [{ role: "user", content: plannerUserMessage(req.prompt, req.feedback) }],
+      output_config: { format: zodOutputFormat(schema), effort: "low" },
+    });
+    if (res.stop_reason === "refusal") throw new UpstreamError("Claude declined to plan this request.", 422);
+    if (res.stop_reason === "max_tokens") throw new UpstreamError("The plan was cut off (max_tokens).", 502);
+    if (!res.parsed_output) throw new UpstreamError("Claude returned no parsable plan.", 502);
+    return { plan: res.parsed_output, usage: usage(config.plannerModel, res.usage, started) };
+  } catch (e) {
+    if (e instanceof UpstreamError) throw e;
+    mapError(e);
+  }
+}
+
+export async function decideWithClaude(req: DecideRequest): Promise<{ choice: string; confidence: number; rationale: string; usage: Usage }> {
+  const started = Date.now();
+  const schema = z.object({
+    choice: z.enum(req.options as [string, ...string[]]),
+    confidence: z.number().describe("0..1, calibrated probability that this choice is right"),
+    rationale: z.string().describe("one short sentence"),
+  });
+  const context = Object.entries(req.context)
+    .map(([k, v]) => `- ${k}: ${v}`)
+    .join("\n");
+  try {
+    const res = await getClient().messages.parse({
+      model: config.decisionModel,
+      max_tokens: 1000,
+      system: DECISION_SYSTEM_PROMPT,
+      messages: [
+        {
+          role: "user",
+          content: `Situation type: ${req.kind}\n${req.briefing}\n\nQuestion: ${req.question}\n\nState:\n${context}\n\nOptions: ${req.options.join(", ")}`,
+        },
+      ],
+      output_config: { format: zodOutputFormat(schema), effort: "low" },
+    });
+    if (res.stop_reason === "refusal" || !res.parsed_output) throw new UpstreamError("No decision returned.", 502);
+    const out = res.parsed_output;
+    return {
+      choice: out.choice,
+      confidence: Math.max(0, Math.min(1, out.confidence)),
+      rationale: out.rationale.slice(0, 240),
+      usage: usage(config.decisionModel, res.usage, started),
+    };
+  } catch (e) {
+    if (e instanceof UpstreamError) throw e;
+    mapError(e);
+  }
+}
+
+function usage(model: string, u: { input_tokens: number; output_tokens: number }, started: number): Usage {
+  return {
+    model,
+    inputTokens: u.input_tokens,
+    outputTokens: u.output_tokens,
+    costUsd: costUsd(model, u.input_tokens, u.output_tokens),
+    latencyMs: Date.now() - started,
+  };
+}

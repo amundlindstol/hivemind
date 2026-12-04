@@ -1,0 +1,11 @@
+import { z } from "zod";
+
+export const DecideRequestSchema = z.object({
+  provider: z.enum(["claude", "jev"]),
+  kind: z.enum(["hazard_response", "unknown_object", "blocked_route"]),
+  question: z.string().max(400),
+  briefing: z.string().max(1200),
+  options: z.array(z.string().max(40)).min(2).max(6),
+  context: z.record(z.string().max(40), z.union([z.number(), z.string().max(80), z.boolean()])).refine((o) => Object.keys(o).length <= 24),
+});
+export type DecideRequest = z.infer<typeof DecideRequestSchema>;

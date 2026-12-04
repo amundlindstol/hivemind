@@ -5,6 +5,7 @@
  * the LLM against. It is intentionally simple: the LLM handles phrasing this
  * cannot.
  */
+import { findPath } from "../sim/pathfinding";
 import type { Simulation } from "../sim/simulation";
 import type { MissionPlan, TaskSpec } from "./schema";
 
@@ -159,7 +160,8 @@ export function planOffline(prompt: string, sim: Simulation): OfflinePlanResult 
   // clear task for it, make the haul wait for the clearing.
   for (const t of tasks) {
     if (t.kind !== "haul") continue;
-    for (const c of tasks) if (c.kind === "clear" && !t.dependsOn.includes(c.id) && seq && tasks.indexOf(c) < tasks.indexOf(t)) t.dependsOn.push(c.id);
+    if (hasRoute(sim, t.from, t.to)) continue;
+    for (const c of tasks) if (c.kind === "clear" && !t.dependsOn.includes(c.id) && tasks.indexOf(c) < tasks.indexOf(t)) t.dependsOn.push(c.id);
   }
   // Drop dependsOn entries that point at later tasks or themselves.
   const ids = new Set<string>();
@@ -241,6 +243,17 @@ function summarise(tasks: TaskSpec[], noGo: string[]): string {
         return "park";
     }
   });
-  const s = parts.join(", then ");
+  // Join with "then" only where a task waits for the previous one, otherwise "and".
+  let s = parts[0] ?? "nothing";
+  for (let i = 1; i < parts.length; i++) s += tasks[i]!.dependsOn.length ? `, then ${parts[i]}` : ` and ${parts[i]}`;
   return (s.charAt(0).toUpperCase() + s.slice(1) + (noGo.length ? `, avoiding ${noGo.join(" and ")}` : "") + ".").slice(0, 280);
+}
+
+/** Can a truck get from the pile to the dump on the fleet's current map? */
+function hasRoute(sim: Simulation, pileId: string, dumpId: string): boolean {
+  const pile = sim.pile(pileId);
+  const dump = sim.dump(dumpId);
+  if (!pile || !dump) return true;
+  const known = sim.world.known;
+  return !!findPath(known, pile.def.truckSpot, dump.def.dumpSpot, { isBlocked: (x, y) => !sim.world.believedPassable(x, y) });
 }

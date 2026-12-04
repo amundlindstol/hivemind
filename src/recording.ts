@@ -1,0 +1,42 @@
+/** Recordings: (seed, timed commands). Enough to replay any run exactly, AI output included. */
+import type { Simulation } from "./sim/simulation";
+import type { TimedCommand } from "./sim/types";
+
+export interface Recording {
+  format: "hivemind-recording";
+  version: 1;
+  seed: number;
+  createdAt: string;
+  endTick: number;
+  note: string;
+  commands: TimedCommand[];
+}
+
+export function makeRecording(sim: Simulation, note = ""): Recording {
+  return {
+    format: "hivemind-recording",
+    version: 1,
+    seed: sim.seed,
+    createdAt: new Date().toISOString(),
+    endTick: sim.tick,
+    note,
+    commands: structuredClone(sim.recorded),
+  };
+}
+
+export function parseRecording(json: unknown): Recording {
+  const r = json as Partial<Recording>;
+  if (r?.format !== "hivemind-recording" || r.version !== 1 || typeof r.seed !== "number" || !Array.isArray(r.commands)) {
+    throw new Error("Not a hivemind recording (v1).");
+  }
+  return r as Recording;
+}
+
+export function downloadJson(name: string, data: unknown): void {
+  const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}

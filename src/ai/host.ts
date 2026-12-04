@@ -1,0 +1,268 @@
+/**
+ * Browser-side orchestration between the simulation and the AI engines.
+ *
+ *  - System 2 (planner): prompt -> LLM (or offline parser) -> strict schema ->
+ *    semantic validator -> on errors, feed them back and retry (max 3) ->
+ *    apply as a command. Falls back to the offline planner if the LLM is
+ *    unavailable.
+ *  - System 1 (decisions): each pending DecisionRequest goes to the selected
+ *    engine. Remote engines time out to the rule engine. The rule engine also
+ *    runs in "shadow" on every request, so engines can be compared live.
+ *
+ * All AI output enters the simulation as commands, so runs stay replayable.
+ */
+import type { Simulation } from "../sim/simulation";
+import type { DecisionRequest, ProviderName } from "../sim/types";
+import { buildBrief } from "./brief";
+import { type Decision, describeDecisionKind } from "./decisions";
+import { planOffline } from "./offlinePlanner";
+import { decideByRules } from "./providers/rules";
+import { type MissionPlan, makePlanSchema } from "./schema";
+import { validatePlan } from "./validator";
+
+export type PlannerMode = "auto" | "llm" | "offline";
+export type DecisionEngine = "rules" | "claude" | "jev";
+
+export interface Health {
+  claude: boolean;
+  jev: boolean;
+  plannerModel: string;
+  decisionModel: string;
+}
+
+export interface UsageInfo {
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number | null;
+  latencyMs: number;
+}
+
+export interface PlanAttempt {
+  source: "llm" | "offline";
+  plan: unknown;
+  errors: string[];
+  warnings: string[];
+  usage: UsageInfo | null;
+  httpError: string | null;
+}
+
+export interface PlannerTrace {
+  prompt: string;
+  attempts: PlanAttempt[];
+  final: MissionPlan | null;
+  source: "llm" | "offline" | "none";
+  costUsd: number;
+  latencyMs: number;
+  missionId: string | null;
+}
+
+export interface DecisionRecord {
+  request: DecisionRequest;
+  engine: ProviderName;
+  decision: Decision;
+  shadow: Decision;
+  latencyMs: number;
+  costUsd: number;
+  fallback: string | null;
+}
+
+export interface EngineStats {
+  count: number;
+  totalLatency: number;
+  totalCost: number;
+  agreeWithRules: number;
+  escalated: number;
+}
+
+const MAX_ATTEMPTS = 3;
+
+export class AiHost {
+  health: Health | null = null;
+  engine: DecisionEngine = "rules";
+  plannerMode: PlannerMode = "auto";
+  replaying = false;
+  readonly traces: PlannerTrace[] = [];
+  readonly decisions: DecisionRecord[] = [];
+  readonly stats: Record<string, EngineStats> = {};
+  private inflight = new Set<string>();
+  private missionCounter = 1;
+  listeners: Array<() => void> = [];
+
+  constructor(
+    private sim: Simulation,
+    private readonly apiBase = "/api",
+  ) {}
+
+  /** Swap the simulation (reset / replay) and drop in-flight work. */
+  attach(sim: Simulation): void {
+    this.sim = sim;
+    this.inflight.clear();
+  }
+
+  private emit(): void {
+    for (const l of this.listeners) l();
+  }
+
+  async refreshHealth(): Promise<Health | null> {
+    try {
+      const r = await fetch(`${this.apiBase}/health`, { signal: AbortSignal.timeout(3000) });
+      this.health = r.ok ? ((await r.json()) as Health) : null;
+    } catch {
+      this.health = null;
+    }
+    this.emit();
+    return this.health;
+  }
+
+  // ------------------------------------------------------------- decisions
+
+  /** Call once per frame: dispatch new decision requests. */
+  pump(): void {
+    if (this.replaying) return;
+    for (const req of this.sim.pendingDecisionRequests()) {
+      if (this.inflight.has(req.id)) continue;
+      this.inflight.add(req.id);
+      void this.dispatch(req, this.sim);
+    }
+  }
+
+  private async dispatch(req: DecisionRequest, sim: Simulation): Promise<void> {
+    const shadow = decideByRules(req);
+    const started = performance.now();
+    let decision: Decision = shadow;
+    let engine: ProviderName = "rules";
+    let costUsd = 0;
+    let fallback: string | null = null;
+    let latencyMs = 0;
+
+    if (this.engine !== "rules") {
+      try {
+        const r = await fetch(`${this.apiBase}/decide`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            provider: this.engine,
+            kind: req.kind,
+            question: req.question,
+            briefing: describeDecisionKind(req.kind),
+            options: req.options,
+            context: req.context,
+          }),
+          signal: AbortSignal.timeout(6000),
+        });
+        const body = (await r.json()) as { choice?: string; confidence?: number; rationale?: string; usage?: UsageInfo; error?: string };
+        if (!r.ok || !body.choice) throw new Error(body.error ?? `HTTP ${r.status}`);
+        decision = { choice: body.choice, confidence: body.confidence ?? 0.5, rationale: body.rationale ?? "" };
+        engine = this.engine;
+        costUsd = body.usage?.costUsd ?? 0;
+      } catch (e) {
+        fallback = e instanceof Error ? e.message : String(e);
+        decision = { ...shadow, rationale: `${shadow.rationale} (fallback: ${fallback})` };
+      }
+    }
+    latencyMs = Math.round(performance.now() - started);
+    this.inflight.delete(req.id);
+    if (sim !== this.sim) return; // simulation was reset meanwhile
+
+    sim.enqueue({ type: "resolveDecision", result: { requestId: req.id, ...decision, provider: engine, latencyMs } });
+    this.decisions.push({ request: req, engine, decision, shadow, latencyMs, costUsd, fallback });
+    if (this.decisions.length > 200) this.decisions.shift();
+    const s = (this.stats[engine] ??= { count: 0, totalLatency: 0, totalCost: 0, agreeWithRules: 0, escalated: 0 });
+    s.count++;
+    s.totalLatency += latencyMs;
+    s.totalCost += costUsd;
+    if (decision.choice === shadow.choice) s.agreeWithRules++;
+    if (decision.choice === "request_operator" || decision.confidence < sim.operatorThreshold) s.escalated++;
+    this.emit();
+  }
+
+  /** The remote operator (the user) answers a hand-over. */
+  operatorAnswer(req: DecisionRequest, choice: string): void {
+    this.sim.enqueue({
+      type: "resolveDecision",
+      result: { requestId: req.id, choice, confidence: 1, rationale: "Remote operator decision.", provider: "operator", latencyMs: 0 },
+    });
+  }
+
+  // --------------------------------------------------------------- planner
+
+  async plan(prompt: string): Promise<PlannerTrace> {
+    const started = performance.now();
+    const trace: PlannerTrace = { prompt, attempts: [], final: null, source: "none", costUsd: 0, latencyMs: 0, missionId: null };
+    this.traces.unshift(trace);
+    this.emit();
+    const sim = this.sim;
+    const useLlm = this.plannerMode === "llm" || (this.plannerMode === "auto" && !!this.health?.claude);
+
+    if (useLlm) {
+      let feedback: { previousPlan: string; errors: string[] } | null = null;
+      for (let i = 0; i < MAX_ATTEMPTS; i++) {
+        const attempt: PlanAttempt = { source: "llm", plan: null, errors: [], warnings: [], usage: null, httpError: null };
+        trace.attempts.push(attempt);
+        this.emit();
+        try {
+          const r = await fetch(`${this.apiBase}/plan`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ prompt, brief: buildBrief(sim), feedback }),
+            signal: AbortSignal.timeout(45_000),
+          });
+          const body = (await r.json()) as { plan?: unknown; usage?: UsageInfo; error?: string };
+          if (!r.ok || !body.plan) throw new Error(body.error ?? `HTTP ${r.status}`);
+          attempt.plan = body.plan;
+          attempt.usage = body.usage ?? null;
+          trace.costUsd += body.usage?.costUsd ?? 0;
+        } catch (e) {
+          attempt.httpError = e instanceof Error ? e.message : String(e);
+          break;
+        }
+        const checked = this.check(attempt.plan, sim);
+        attempt.errors = checked.errors;
+        attempt.warnings = checked.warnings;
+        this.emit();
+        if (checked.plan) {
+          trace.final = checked.plan;
+          trace.source = "llm";
+          break;
+        }
+        feedback = { previousPlan: JSON.stringify(attempt.plan).slice(0, 6000), errors: checked.errors.slice(0, 12) };
+      }
+    }
+
+    if (!trace.final) {
+      const offline = planOffline(prompt, sim);
+      const attempt: PlanAttempt = { source: "offline", plan: offline.plan, errors: [], warnings: [], usage: null, httpError: null };
+      trace.attempts.push(attempt);
+      const checked = this.check(offline.plan, sim);
+      attempt.errors = checked.errors;
+      attempt.warnings = checked.warnings;
+      if (checked.plan) {
+        trace.final = checked.plan;
+        trace.source = "offline";
+      }
+    }
+
+    trace.latencyMs = Math.round(performance.now() - started);
+    if (trace.final && sim === this.sim) {
+      const missionId = `M${this.missionCounter++}`;
+      trace.missionId = missionId;
+      sim.enqueue({ type: "applyPlan", missionId, prompt, plan: trace.final, source: trace.source === "llm" ? `LLM ${this.health?.plannerModel ?? ""}`.trim() : "offline parser" });
+    }
+    this.emit();
+    return trace;
+  }
+
+  /** Strict schema + semantic validation. Returns the typed plan if valid. */
+  private check(raw: unknown, sim: Simulation): { plan: MissionPlan | null; errors: string[]; warnings: string[] } {
+    const schema = makePlanSchema(sim.site, sim.openClearTargetIds()).Plan;
+    const parsed = schema.safeParse(raw);
+    if (!parsed.success) {
+      const errors = parsed.error.issues.slice(0, 10).map((i) => `${i.path.join(".") || "plan"}: ${i.message}`);
+      return { plan: null, errors, warnings: [] };
+    }
+    const plan = parsed.data as MissionPlan;
+    const v = validatePlan(plan, sim);
+    return { plan: v.ok ? plan : null, errors: v.errors, warnings: v.warnings };
+  }
+}

@@ -62,6 +62,8 @@ export type Job =
       timer: number;
       /** Loading position chosen at the pile. */
       spot: Cell;
+      /** Tick the truck reached its loading spot (loaders serve first come, first served). */
+      arrivedTick?: number;
     }
   | { type: "dispose"; dumpId: string; phase: "to_dump" | "dumping"; timer: number }
   | { type: "serve"; pileId: string; phase: "to_spot" | "working"; timer: number }
@@ -108,6 +110,8 @@ export interface Machine {
   decisionCooldown: Partial<Record<DecisionKind, number>>;
   /** Temporary extra obstacles chosen by decisions (cell keys -> expiry tick). */
   avoid: Map<number, number>;
+  /** Cells kept clear around perceived people (cell key -> expiry tick). A preference: dropped if it cuts every route. */
+  berth: Map<number, number>;
   /** Last human-readable explanation of what the machine is doing. */
   thought: string;
   stats: { distance: number; tonnes: number; trips: number; estops: number };
@@ -159,6 +163,9 @@ export interface Person {
   target: Vec2;
   pause: number;
   speed: number;
+  /** Ticks left on site before the person heads off the road and leaves. */
+  ttl: number;
+  leaving: boolean;
 }
 
 export type DecisionKind = "hazard_response" | "unknown_object" | "blocked_route";

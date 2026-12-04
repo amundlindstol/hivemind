@@ -20,6 +20,7 @@ import {
   type Vec2,
   cellCenter,
   cellKey,
+  lineCells,
   wrapAngle,
 } from "./grid";
 import { findPath } from "./pathfinding";
@@ -91,6 +92,9 @@ const SAFETY = {
 };
 
 const MAX_EVENTS = 400;
+
+/** How long a person stays in the work area before leaving (60 s). */
+const PERSON_TTL_TICKS = 600;
 
 export class Simulation {
   readonly site: SiteDef;
@@ -630,6 +634,7 @@ export class Simulation {
     }
     if (m.replanCooldown > 0) m.replanCooldown--;
     for (const [k, exp] of m.avoid) if (exp <= this.tick) m.avoid.delete(k);
+    for (const [k, exp] of m.berth) if (exp <= this.tick) m.berth.delete(k);
 
     if (m.broken) {
       m.state = "broken";
@@ -723,6 +728,7 @@ export class Simulation {
         const r = this.drive(m, job.spot);
         if (r === "arrived") {
           job.phase = "loading";
+          job.arrivedTick = this.tick;
           m.thought = `At ${pile.def.name}, waiting for the loader.`;
         }
         return true;
@@ -817,9 +823,18 @@ export class Simulation {
       return true;
     }
     m.speed = 0;
-    const truck = this.machines.find(
-      (t) => t.job?.type === "haul" && t.job.pileId === pile.def.id && t.job.phase === "loading" && t.cell.x === t.job.spot.x && t.cell.y === t.job.spot.y,
-    );
+    // First come, first served; a truck that already has some load is finished first.
+    let truck: Machine | undefined;
+    let best = Infinity;
+    for (const t of this.machines) {
+      const tj = t.job;
+      if (tj?.type !== "haul" || tj.pileId !== pile.def.id || tj.phase !== "loading" || t.cell.x !== tj.spot.x || t.cell.y !== tj.spot.y) continue;
+      const rank = (t.load?.tonnes ? -1e9 : 0) + (tj.arrivedTick ?? this.tick);
+      if (rank < best) {
+        best = rank;
+        truck = t;
+      }
+    }
     const pileCenter = centroid(pile.def.cells);
     const truckCenter = truck ? cellCenter(truck.cell) : cellCenter(pile.def.truckSpot);
     const cycle = Math.round(m.spec.cycleSeconds * TICK_HZ);
@@ -996,7 +1011,7 @@ export class Simulation {
       if (!this.world.believedPassable(x, y)) return true;
       const k = cellKey(x, y);
       if (this.noGo.has(k) && !this.noGo.has(cellKey(cur.x, cur.y))) return true;
-      if (m.avoid.has(k)) return true;
+      if (m.avoid.has(k) || m.berth.has(k)) return true;
       // Broken machines are fixed obstacles everyone knows about (fleet telemetry).
       const owner = this.traffic.ownerOf(x, y);
       if (owner && owner !== m.id && this.machine(owner)?.broken) return true;
@@ -1020,7 +1035,13 @@ export class Simulation {
       }
       return c;
     };
-    const res = findPath(this.world.known, m.cell, goal, { isBlocked, extraCost });
+    let res = findPath(this.world.known, m.cell, goal, { isBlocked, extraCost });
+    if (!res && m.berth.size > 0) {
+      // Temporary berths around people are a preference, not a wall: if they
+      // cut every route, drop them and let the safety layer do its job.
+      m.berth.clear();
+      res = findPath(this.world.known, m.cell, goal, { isBlocked: this.pathBlocked(m, goal), extraCost });
+    }
     m.goal = { ...goal };
     m.mapVersion = this.world.version;
     m.waitTicks = 0;
@@ -1433,9 +1454,11 @@ export class Simulation {
     const ideal = findPath(this.world.known, m.cell, goal, {
       isBlocked: (x, y) => !this.world.known.passable(x, y) || (this.noGo.has(cellKey(x, y)) && !(x === goal.x && y === goal.y)),
     });
-    let actual = 0;
-    for (let i = 1; i < m.path.length; i++) actual += TERRAIN_COST[this.truth.get(m.path[i]!.x, m.path[i]!.y)];
-    if (!ideal || actual < ideal.cost * 1.5) return;
+    // The detour on the fleet's map as it is now (the current path may predate the detection).
+    const detour = findPath(this.world.known, m.cell, goal, { isBlocked: this.pathBlocked(m, goal) });
+    if (!ideal || !detour || ideal.cost <= 0) return;
+    const actual = detour.cost;
+    if (actual < ideal.cost * 1.5) return;
     this.newDecision(
       m,
       "blocked_route",
@@ -1562,7 +1585,7 @@ export class Simulation {
     switch (req.kind) {
       case "hazard_response":
         if (result.choice === "reroute") {
-          for (const k of this.personAvoidSet(2.8)) m.avoid.set(k, this.tick + 300);
+          for (const k of this.personAvoidSet(2.8)) m.berth.set(k, this.tick + 300);
           m.estopTicks = 0;
           m.clearTicks = 0;
           if (m.goal && this.atCellCenter(m)) this.plan(m, m.goal);
@@ -1580,7 +1603,7 @@ export class Simulation {
             for (const o of this.machines) {
               if (o.spec.flies) continue;
               for (let dy = -1; dy <= 1; dy++)
-                for (let dx = -1; dx <= 1; dx++) o.avoid.set(cellKey(Math.floor(t.pos.x) + dx, Math.floor(t.pos.y) + dy), this.tick + 300);
+                for (let dx = -1; dx <= 1; dx++) o.berth.set(cellKey(Math.floor(t.pos.x) + dx, Math.floor(t.pos.y) + dy), this.tick + 300);
               o.mapVersion = -1;
             }
           } else this.world.promoteToDebris(req.subject);
@@ -1610,6 +1633,13 @@ export class Simulation {
 
   private spawnPerson(cell: Cell): void {
     if (!this.truth.passable(cell.x, cell.y)) return;
+    // People walk in; they don't appear underneath a machine.
+    const c = cellCenter(cell);
+    const near = this.machines.find((m) => !m.spec.flies && Math.hypot(m.pos.x - c.x, m.pos.y - c.y) < 1.5);
+    if (near) {
+      this.log("warning", `Can't put a person at (${cell.x},${cell.y}): ${near.id} is right there.`);
+      return;
+    }
     const p: Person = {
       id: `P${this.nextPersonId++}`,
       pos: cellCenter(cell),
@@ -1617,13 +1647,35 @@ export class Simulation {
       target: cellCenter(cell),
       pause: 20,
       speed: 1.3 / CELL_METERS,
+      ttl: PERSON_TTL_TICKS,
+      leaving: false,
     };
     this.people.push(p);
     this.log("info", `A person (${p.id}) walked onto the site at (${cell.x},${cell.y}). The fleet doesn't know yet.`);
   }
 
   private updatePeople(): void {
+    const gone: Person[] = [];
     for (const p of this.people) {
+      if (!p.leaving && --p.ttl <= 0) {
+        p.leaving = true;
+        p.pause = 0;
+        const exit = this.nearestOffRoad({ x: Math.floor(p.pos.x), y: Math.floor(p.pos.y) });
+        p.target = exit ? cellCenter(exit) : { ...p.pos };
+      }
+      if (p.leaving) {
+        const d = Math.hypot(p.target.x - p.pos.x, p.target.y - p.pos.y);
+        const step = Math.min(d, p.speed * DT);
+        const nx = d > 0 ? p.pos.x + ((p.target.x - p.pos.x) / d) * step : p.pos.x;
+        const ny = d > 0 ? p.pos.y + ((p.target.y - p.pos.y) / d) * step : p.pos.y;
+        if (d < 0.05 || !this.truth.passable(Math.floor(nx), Math.floor(ny))) gone.push(p);
+        else {
+          p.heading = Math.atan2(p.target.y - p.pos.y, p.target.x - p.pos.x);
+          p.pos.x = nx;
+          p.pos.y = ny;
+        }
+        continue;
+      }
       if (p.pause > 0) {
         p.pause--;
         continue;
@@ -1653,6 +1705,28 @@ export class Simulation {
         p.heading = Math.atan2(dy, dx);
       } else p.target = { ...p.pos };
     }
+    for (const p of gone) {
+      this.people.splice(this.people.indexOf(p), 1);
+      this.log("info", `${p.id} walked off the haul roads and left the work area.`);
+    }
+  }
+
+  /** Closest open ground cell that is not a road, for people leaving the work area. */
+  private nearestOffRoad(from: Cell): Cell | null {
+    let best: Cell | null = null;
+    let bestD = Infinity;
+    for (let dy = -8; dy <= 8; dy++)
+      for (let dx = -8; dx <= 8; dx++) {
+        const x = from.x + dx;
+        const y = from.y + dy;
+        if (this.truth.get(x, y) !== Terrain.Ground) continue;
+        const d = dx * dx + dy * dy;
+        if (d < bestD && lineCells(from, { x, y }).every((c) => this.truth.passable(c.x, c.y))) {
+          bestD = d;
+          best = { x, y };
+        }
+      }
+    return best;
   }
 
   private placeDebris(cell: Cell): void {
