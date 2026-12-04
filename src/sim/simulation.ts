@@ -412,16 +412,23 @@ export class Simulation {
    * Say so on the task once, and clear the note when a machine is repaired.
    */
   private noteStall(t: TaskRuntime): void {
-    const need: Partial<Record<TaskSpec["kind"], Machine["kind"][]>> = { haul: ["truck", "loader"], clear: ["excavator"] };
-    const kinds = need[t.spec.kind];
-    if (!kinds) return;
-    const missing = kinds.filter((k) => this.machines.every((m) => m.kind !== k || m.broken));
+    // Each role needs at least one working machine of one of its kinds. Excavators can load trucks too.
+    const roles: Partial<Record<TaskSpec["kind"], Array<{ role: string; kinds: Machine["kind"][] }>>> = {
+      haul: [
+        { role: "truck", kinds: ["truck"] },
+        { role: "loader or excavator", kinds: ["loader", "excavator"] },
+      ],
+      clear: [{ role: "excavator", kinds: ["excavator"] }],
+    };
+    const need = roles[t.spec.kind];
+    if (!need) return;
+    const missing = need.filter((r) => this.machines.every((m) => !r.kinds.includes(m.kind) || m.broken)).map((r) => r.role);
     const STALL = "stalled: ";
     if (missing.length) {
-      const note = `${STALL}no working ${missing.join(" or ")}. Repair one or cancel the mission.`;
+      const note = `${STALL}no working ${missing.join(", no working ")}. Repair one or cancel the mission.`;
       if (t.note !== note) {
         t.note = note;
-        this.log("task", `Task ${t.spec.id} is stalled: every ${missing.join(" and every ")} is out of service.`);
+        this.log("task", `Task ${t.spec.id} is stalled: no working ${missing.join(" and no working ")}.`);
       }
     } else if (t.note.startsWith(STALL)) {
       t.note = "";
