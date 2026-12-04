@@ -75,6 +75,9 @@ Node process.
 - **Layers:** sensors, fleet beliefs, map freshness, cell reservations.
 - **Decisions tab:** every decision with engine, latency, cost, and the rule engine's
   shadow answer for comparison.
+- **Productivity tab:** tonnes per hour and where each machine's time goes
+  (working, queueing at the loader, traffic, safety stops), with a loader-bound or
+  truck-bound verdict. Try the same haul with 2 trucks and with 4.
 - **Export / Replay:** download a run, reload, replay it exactly.
 
 A timed walkthrough for a recording or live demo is in [docs/demo-script.md](docs/demo-script.md).

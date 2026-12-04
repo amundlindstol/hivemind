@@ -117,7 +117,7 @@ export class Simulation {
   readonly decisions = new Map<string, DecisionRequest>();
   readonly decisionLog: Array<{ request: DecisionRequest; result: DecisionResult; escalated: boolean }> = [];
   readonly events: SimEvent[] = [];
-  readonly metrics: Metrics = { tonnesDelivered: 0, incidents: 0, estops: 0, decisions: 0, operatorCalls: 0, replans: 0 };
+  readonly metrics: Metrics = { tonnesDelivered: 0, incidents: 0, estops: 0, decisions: 0, operatorCalls: 0, replans: 0, missionTicks: 0 };
   readonly recorded: TimedCommand[] = [];
   /** User-placed debris: cell key -> original terrain (truth only, until perceived). */
   readonly placedDebris = new Map<number, Terrain>();
@@ -190,6 +190,10 @@ export class Simulation {
     this.updateTasks();
     if (this.tick % 10 === 0) this.auction();
     for (const m of this.machines) this.updateMachine(m);
+    if (this.missionActive()) {
+      this.metrics.missionTicks++;
+      for (const m of this.machines) m.stats.stateTicks[m.state] = (m.stats.stateTicks[m.state] ?? 0) + 1;
+    }
     this.checkIncidents();
     this.tick++;
   }

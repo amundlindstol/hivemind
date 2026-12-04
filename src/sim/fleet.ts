@@ -60,6 +60,6 @@ export function createMachine(entry: FleetEntry, home: Cell): Machine {
     avoid: new Map(),
     berth: new Map(),
     thought: "Parked at the depot, waiting for a mission.",
-    stats: { distance: 0, tonnes: 0, trips: 0, estops: 0 },
+    stats: { distance: 0, tonnes: 0, trips: 0, estops: 0, stateTicks: {} },
   };
 }

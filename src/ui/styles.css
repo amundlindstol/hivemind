@@ -929,3 +929,30 @@ table.grid td.wrap {
     font-size: 14px;
   }
 }
+
+.prod-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  align-items: baseline;
+  margin-bottom: 8px;
+}
+.prod-head b {
+  font-size: 16px;
+}
+.legend-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.ubar {
+  display: flex;
+  height: 10px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: #1b2129;
+}
+.ubar i {
+  display: block;
+  height: 100%;
+}

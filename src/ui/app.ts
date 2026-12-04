@@ -12,7 +12,7 @@ import { DT, type DecisionRequest, type Machine, type SimEvent } from "../sim/ty
 import { fmtTime, h, renderIf } from "./dom";
 
 type Tool = "select" | "person" | "debris" | "break";
-type Tab = "events" | "decisions" | "about";
+type Tab = "events" | "decisions" | "productivity" | "about";
 
 const PRESETS = [
   "Haul 240 t of gravel from pile A to the crusher with 4 trucks, then park.",
@@ -231,6 +231,7 @@ export class App {
     const tabs: Array<[Tab, string]> = [
       ["events", "Event log"],
       ["decisions", "Decisions & engines"],
+      ["productivity", "Productivity"],
       ["about", "How it works"],
     ];
     for (const [t, label] of tabs) {
@@ -321,6 +322,8 @@ export class App {
     for (const b of this.el.tabs.querySelectorAll<HTMLButtonElement>("button")) b.classList.toggle("on", b.dataset.tab === t);
     (this.el.tabBody as HTMLElement & { _key?: string })._key = "";
     this.refreshTab();
+    // The event log keeps itself scrolled to the newest entry; other tabs start at the top.
+    if (t !== "events") this.el.tabBody.scrollTop = 0;
   }
 
   select(id: string | null): void {
@@ -749,9 +752,77 @@ export class App {
     } else if (this.tab === "decisions") {
       const key = `dec:${this.host.decisions.length}:${this.sim.decisionLog.length}:${JSON.stringify(this.host.stats)}`;
       renderIf(body, key, () => this.renderDecisions());
+    } else if (this.tab === "productivity") {
+      // Re-render about once a sim second; the numbers move slowly.
+      renderIf(body, `prod:${Math.floor(this.sim.tick / 10)}:${this.sim.mission?.id}`, () => this.renderProductivity());
     } else {
       renderIf(body, "about", () => [this.renderAbout()]);
     }
+  }
+
+  /**
+   * Where the fleet's time goes while a mission runs. This is what a site manager watches:
+   * trucks queueing at the loader means the loader is the bottleneck; a loader waiting for
+   * trucks means the opposite.
+   */
+  private renderProductivity(): Node[] {
+    const sim = this.sim;
+    const total = sim.metrics.missionTicks;
+    if (total < 10) return [h("div.small.muted", "Start a mission to see throughput and where each machine's time goes.")];
+    const hours = total / 10 / 3600;
+    const tph = sim.metrics.tonnesDelivered / hours;
+    const groups: Array<{ label: string; color: string; states: Machine["state"][] }> = [
+      { label: "working", color: "#3ddc97", states: ["driving", "loading", "dumping", "digging", "flying"] },
+      { label: "waiting at loader", color: "#f2c14e", states: ["waiting_load"] },
+      { label: "traffic", color: "#ff9f6b", states: ["queued"] },
+      { label: "safety stop / deciding", color: "#ff5fd2", states: ["estop", "awaiting_decision", "awaiting_operator"] },
+      { label: "idle / parked", color: "#5b6672", states: ["idle", "parked"] },
+      { label: "broken", color: "#ff4d4f", states: ["broken"] },
+    ];
+    const share = (m: Machine, states: Machine["state"][]) => states.reduce((a, st) => a + (m.stats.stateTicks[st] ?? 0), 0) / total;
+    const fleet = sim.machines.filter((m) => !m.spec.flies);
+    const rows = fleet.map((m) =>
+      h(
+        "tr",
+        h("td", h("b", m.id), " ", h("span.small.muted", { truck: "hauler", loader: "wheel loader", excavator: "excavator", drone: "drone" }[m.kind])),
+        h("td", m.kind === "truck" ? String(m.stats.trips) : ""),
+        h("td", m.stats.tonnes ? `${m.stats.tonnes.toFixed(0)} t` : ""),
+        h(
+          "td",
+          { style: { width: "55%" } },
+          h(
+            "div.ubar",
+            ...groups.map((g) => {
+              const f = share(m, g.states);
+              return f > 0.005 ? h("i", { title: `${g.label} ${Math.round(f * 100)}%`, style: { width: `${f * 100}%`, background: g.color } }) : null;
+            }),
+          ),
+        ),
+      ),
+    );
+    const avg = (kind: Machine["kind"], states: Machine["state"][]) => {
+      const ms = fleet.filter((m) => m.kind === kind && share(m, ["idle", "parked"]) < 0.9);
+      return ms.length ? ms.reduce((a, m) => a + share(m, states), 0) / ms.length : 0;
+    };
+    const truckWaitLoader = avg("truck", ["waiting_load"]);
+    const loaderIdle = avg("loader", ["waiting_load"]);
+    const hint =
+      total < 600
+        ? "Gathering data…"
+        : truckWaitLoader > 0.2
+          ? `Loader-bound: active trucks spend ${Math.round(truckWaitLoader * 100)}% of their time waiting at a loader. Fewer trucks would haul about as much.`
+          : loaderIdle > 0.4
+            ? `Truck-bound: active loaders wait for trucks ${Math.round(loaderIdle * 100)}% of the time. More trucks would raise throughput.`
+            : "Balanced: neither trucks nor loaders spend much time waiting for each other.";
+    return [
+      h(
+        "div.prod-head",
+        h("div", h("b", `${tph.toFixed(0)} t/h`), h("span.small.muted", ` delivered over ${fmtTime(total)} of mission time (simulated)`)),
+        h("div.small", hint),
+        h("div.legend-inline.small.muted", ...groups.map((g) => h("span", h("span.dot", { style: { background: g.color } }), g.label))),
+      ),
+      h("table.grid", h("tr", h("th", "machine"), h("th", "trips"), h("th", "moved"), h("th", "time share")), ...rows),
+    ];
   }
 
   private renderEvent(e: SimEvent): HTMLElement {

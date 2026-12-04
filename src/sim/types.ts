@@ -116,7 +116,8 @@ export interface Machine {
   berth: Map<number, number>;
   /** Last human-readable explanation of what the machine is doing. */
   thought: string;
-  stats: { distance: number; tonnes: number; trips: number; estops: number };
+  /** stateTicks counts ticks per state while a mission is running (for the productivity view). */
+  stats: { distance: number; tonnes: number; trips: number; estops: number; stateTicks: Partial<Record<MachineState, number>> };
 }
 
 export type TaskStatus = "blocked" | "open" | "active" | "done" | "failed" | "cancelled";
@@ -247,4 +248,6 @@ export interface Metrics {
   decisions: number;
   operatorCalls: number;
   replans: number;
+  /** Ticks with a mission running: the denominator for throughput and utilisation. */
+  missionTicks: number;
 }
