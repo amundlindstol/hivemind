@@ -72,6 +72,18 @@ Node process.
   shadow answer for comparison.
 - **Export / Replay:** download a run, reload, replay it exactly.
 
+## Comparing decision engines
+
+`npm run eval` runs every System 1 engine that has a key on 21 hand-labelled
+situations (`eval/cases.ts`) and writes `eval/results.md`: accuracy, *unsafe*
+answers (e.g. "proceed slowly" past something that might be a person), how often it
+would hand over to the operator, mean confidence when right vs wrong, latency and
+cost. Without keys only the rule engine runs. Note that the rules and the labels
+were written by the same person, so the rule engine's score is a sanity check, not a
+benchmark; the interesting numbers are Claude's and Jev's against the same bar. (The
+eval already earned its keep: it caught a rule that would reroute with a person 3 m
+away.)
+
 ## Cost
 
 A mission plan is one structured-output call (≈1.5k input + 0.5k output tokens):
@@ -100,6 +112,7 @@ tests/           vitest: determinism, safety, recovery, planning, validation
 npm test                     # unit + scenario tests
 npm run fuzz -- 60           # 60 seeds of random people, debris and breakdowns
 npm run showcase:headless    # the showcase script without a browser
+npm run eval                 # compare decision engines on labelled cases
 ```
 
 ## How this maps to real retrofit autonomy

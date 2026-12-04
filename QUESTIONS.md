@@ -76,3 +76,13 @@ routes. All in `src/sim/fleet.ts`, `src/sim/site.ts` and the top of
 
 - **Default:** keep. Tell me if you want e.g. real-world speeds and a longer, calmer
   showcase.
+
+## 8. Decision eval labels
+
+`eval/cases.ts` holds 21 situations I labelled myself (acceptable and unsafe answers).
+
+- **Default:** use them as-is to compare Claude and Jev once you have keys
+  (`npm run eval`).
+- **Worth 10 minutes of your time:** skim the labels. If you'd decide differently
+  as an operator, change them; the point of the eval is that it encodes *your*
+  judgement, not mine.

@@ -21,6 +21,9 @@ export function decideByRules(req: DecisionRequest): Decision {
       if (trackConf < 0.45) {
         return { choice: "wait", confidence: 0.45, rationale: "The person track is weak; I can't tell if it's real, so a human should look." };
       }
+      if (num(c.personDistanceM, 99) < 5) {
+        return { choice: "wait", confidence: 0.8, rationale: "The person is within 5 m: no manoeuvring next to them, stay put." };
+      }
       if (persons >= 3) {
         return { choice: "request_operator", confidence: 0.9, rationale: `${persons} people nearby; this needs a human.` };
       }
