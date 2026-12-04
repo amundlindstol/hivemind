@@ -50,6 +50,21 @@ describe("offline planner", () => {
     expect(plan.tasks.map((t) => t.kind)).toEqual(["park"]);
   });
 
+  it("reads 'all trucks' as a truck count, not a tonnage", () => {
+    const { plan } = planOffline("send all trucks to haul gravel to the crusher", sim);
+    expect(plan.tasks[0]).toMatchObject({ kind: "haul", tonnes: 120, maxTrucks: 4 });
+  });
+
+  it("understands 'stay off' and 'fly the drone'", () => {
+    expect(planOffline("Haul gravel to the crusher but stay off the north road", sim).plan.noGoZones).toEqual(["north-road"]);
+    expect(planOffline("fly the drone over the pit", sim).plan.tasks.map((t) => t.kind)).toEqual(["survey"]);
+  });
+
+  it("only explains a redirect when the user didn't name the right dump", () => {
+    const { plan } = planOffline("haul 50 t gravel to the crusher and 50 t sand to spoil", sim);
+    expect(plan.notes).not.toMatch(/doesn't take sand/);
+  });
+
   it("explains why sand can't go to the crusher", () => {
     const { plan } = planOffline("haul 30 t of sand to the crusher", sim);
     expect(plan.tasks[0]).toMatchObject({ kind: "haul", to: "spoil" });

@@ -54,7 +54,7 @@ export function planOffline(prompt: string, sim: Simulation): OfflinePlanResult 
 
   // --- No-go zones are global constraints; extract and strip them first.
   let rest = text;
-  const noGoRe = /\b(avoid|stay (?:out of|away from)|keep (?:out of|off|away from)|don't (?:use|enter|drive (?:on|through))|do not (?:use|enter)|close|closed|no-go(?: zone)?(?: on| for)?)\s+(?:the\s+)?([a-z\s-]{2,30}?)(?=[,.;]|\band\b|\bthen\b|$)/g;
+  const noGoRe = /\b(avoid|stay (?:out of|away from|off)|keep (?:out of|off|away from)|don't (?:use|enter|drive (?:on|through))|do not (?:use|enter)|close|closed|no-go(?: zone)?(?: on| for)?)\s+(?:the\s+)?([a-z\s-]{2,30}?)(?=[,.;]|\band\b|\bthen\b|$)/g;
   for (const m of text.matchAll(noGoRe)) {
     const phrase = m[2] ?? "";
     for (const [re, zone] of ZONE_WORDS) {
@@ -100,7 +100,7 @@ export function planOffline(prompt: string, sim: Simulation): OfflinePlanResult 
     }
 
     // Survey.
-    if (/\b(survey|scan|inspect|map|fly over|check)\b/.test(clause)) {
+    if (/\b(survey|scan|inspect|map|fly|check)\b/.test(clause)) {
       const zones = ZONE_WORDS.filter(([re]) => re.test(clause)).map(([, z]) => z);
       const zone = zones[0] ?? (/\b(whole|entire|site)\b/.test(clause) ? "pit" : "pit");
       before.push({ id: nextId(`survey-${zone}`), kind: "survey", zone, dependsOn });
@@ -118,7 +118,7 @@ export function planOffline(prompt: string, sim: Simulation): OfflinePlanResult 
           notes.push(`Pile ${pileId} has nothing left to haul.`);
           continue;
         }
-        let tonnes = tonnesIn(clause) ?? (/\b(all|everything|whole|entire|empty)\b/.test(clause) ? available : Math.min(120, available));
+        let tonnes = tonnesIn(clause) ?? (/\b(everything|whole|entire|empty)\b|\ball\b(?!\s+(?:the\s+|available\s+|of the\s+)?(?:trucks?|haulers?|machines))/.test(clause) ? available : Math.min(120, available));
         if (tonnes > available) {
           notes.push(`Asked for ${tonnes} t from pile ${pileId}, but only ${available.toFixed(0)} t is available; capped.`);
           tonnes = available;
@@ -126,9 +126,11 @@ export function planOffline(prompt: string, sim: Simulation): OfflinePlanResult 
         tonnes = Math.round(tonnes);
         committed.set(pileId, (committed.get(pileId) ?? 0) + tonnes);
         const to = destinationIn(clause, pile.def.material, sim);
-        if (/\bcrusher\b/.test(clause) && to !== "crusher") notes.push(`The crusher doesn't take ${pile.def.material}; sending it to the spoil dump instead.`);
+        if (/\bcrusher\b/.test(clause) && !/\b(spoil|dump)\b/.test(clause) && to !== "crusher") notes.push(`The crusher doesn't take ${pile.def.material}; sending it to the spoil dump instead.`);
         const priority = /\b(urgent|asap|immediately|rush|priority|first)\b/.test(clause) ? 5 : 3;
-        const maxTrucks = trucksIn(clause) ?? Math.min(3, sim.machines.filter((m) => m.kind === "truck" && !m.broken).length || 1);
+        const working = sim.machines.filter((m) => m.kind === "truck" && !m.broken).length || 1;
+        const allTrucks = /\b(all|every|each)\s+(?:the\s+|available\s+|of the\s+)?(?:trucks?|haulers?)\b|\bwhole fleet\b/.test(clause);
+        const maxTrucks = allTrucks ? working : (trucksIn(clause) ?? Math.min(3, working));
         before.push({
           id: nextId(`haul-${pileId.toLowerCase()}`),
           kind: "haul",
