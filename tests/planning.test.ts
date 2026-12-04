@@ -38,6 +38,23 @@ describe("offline planner", () => {
     expect(plan.tasks[0]).toMatchObject({ tonnes: 300 });
     expect(plan.notes).toMatch(/capped/);
   });
+
+  it("never invents work for prompts it doesn't understand", () => {
+    const { plan } = planOffline("hello there", sim);
+    expect(plan.tasks).toEqual([]);
+    expect(plan.notes.length).toBeGreaterThan(0);
+  });
+
+  it("parks on 'stop everything'", () => {
+    const { plan } = planOffline("Stop everything", sim);
+    expect(plan.tasks.map((t) => t.kind)).toEqual(["park"]);
+  });
+
+  it("explains why sand can't go to the crusher", () => {
+    const { plan } = planOffline("haul 30 t of sand to the crusher", sim);
+    expect(plan.tasks[0]).toMatchObject({ kind: "haul", to: "spoil" });
+    expect(plan.notes).toMatch(/doesn't take sand/);
+  });
 });
 
 describe("schema", () => {
