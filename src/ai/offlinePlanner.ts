@@ -124,6 +124,10 @@ export function planOffline(prompt: string, sim: Simulation): OfflinePlanResult 
           tonnes = available;
         }
         tonnes = Math.round(tonnes);
+        if (tonnes <= 0) {
+          notes.push(`Nothing to haul from pile ${pileId}: the request was for 0 t.`);
+          continue;
+        }
         committed.set(pileId, (committed.get(pileId) ?? 0) + tonnes);
         const to = destinationIn(clause, pile.def.material, sim);
         if (/\bcrusher\b/.test(clause) && !/\b(spoil|dump)\b/.test(clause) && to !== "crusher") notes.push(`The crusher doesn't take ${pile.def.material}; sending it to the spoil dump instead.`);
@@ -176,7 +180,10 @@ export function planOffline(prompt: string, sim: Simulation): OfflinePlanResult 
   if (tasks.length === 0) {
     // Never invent work: an unrecognised request starts nothing.
     const material = text.match(/\b\d+\s*(?:t|tons?|tonnes?)\s+of\s+([a-z]+)/)?.[1] ?? text.match(/\b(?:haul|move|bring|take|deliver)\s+(?:the\s+|some\s+)?([a-z]+)\s+(?:from|to)\b/)?.[1];
-    if (material && !["it", "them", "material", "stuff", "everything"].includes(material)) {
+    const known = sim.piles.some((p) => p.def.material === material);
+    if (notes.length) {
+      // An earlier note (empty pile, 0 t) already says why nothing was planned.
+    } else if (material && !known && !["it", "them", "material", "stuff", "everything"].includes(material)) {
       const have = sim.piles.map((p) => `${p.def.material} (pile ${p.def.id})`);
       notes.push(`There's no ${material} on this site. It has ${have.slice(0, -1).join(", ")} and ${have.at(-1)}.`);
     } else notes.push(

@@ -51,6 +51,12 @@ describe("offline planner", () => {
     expect(plan.notes).toMatch(/no granite.*gravel \(pile A\).*sand \(pile B\) and rock \(pile C\)/);
   });
 
+  it("explains a 0 t request instead of planning it", () => {
+    const { plan } = planOffline("haul 0 t of gravel to the crusher", sim);
+    expect(plan.tasks).toEqual([]);
+    expect(plan.notes).toBe("Nothing to haul from pile A: the request was for 0 t.");
+  });
+
   it("parks on 'stop everything'", () => {
     const { plan } = planOffline("Stop everything", sim);
     expect(plan.tasks.map((t) => t.kind)).toEqual(["park"]);
