@@ -680,9 +680,16 @@ export class Simulation {
     }
     if (m.pendingDecision) {
       const d = this.decisions.get(m.pendingDecision);
-      m.state = d?.status === "operator" ? "awaiting_operator" : "awaiting_decision";
-      this.brake(m);
-      return;
+      if (d && this.decisionMoot(d)) {
+        d.status = "resolved";
+        m.pendingDecision = null;
+        m.thought = "The person or object I asked about is no longer seen; question withdrawn.";
+        this.log("decision", `${m.id} withdraws ${d.id}: ${d.subject} is no longer seen.`, m.id);
+      } else {
+        m.state = d?.status === "operator" ? "awaiting_operator" : "awaiting_decision";
+        this.brake(m);
+        return;
+      }
     }
 
     if (!m.spec.flies) {
@@ -1486,6 +1493,19 @@ export class Simulation {
     this.metrics.decisions++;
     this.log("decision", `${m.id} asks: ${question}`, m.id);
     return req;
+  }
+
+  /**
+   * A question about a person or an unclassified object is moot once the fleet no longer
+   * tracks it (the person walked off, a ghost detection faded). Waiting a few seconds first
+   * keeps a flickering track from withdrawing and re-asking in a loop. The machine stays
+   * stopped until then, so withdrawing never makes anything less safe: the safety layer
+   * still runs on whatever is perceived next.
+   */
+  private decisionMoot(d: DecisionRequest): boolean {
+    if (d.kind === "blocked_route" || !d.subject) return false;
+    if (this.tick - d.tick < 3 * TICK_HZ) return false;
+    return !this.world.tracks.some((t) => t.id === d.subject);
   }
 
   private requestHazardDecision(m: Machine, track: Track, d: number): void {

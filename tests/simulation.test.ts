@@ -146,3 +146,27 @@ describe("stalled tasks", () => {
     expect(t.note).not.toMatch(/stalled/);
   });
 });
+
+describe("operator hand-overs", () => {
+  it("withdraws a question about a person once the person is gone", () => {
+    const sim = new Simulation({ seed: 2 });
+    startMission(sim, "Haul 60 t of gravel from pile A to the crusher.");
+    sim.enqueue({ type: "spawnPerson", cell: { x: 9, y: 21 } });
+    let req: DecisionRequest | undefined;
+    for (let i = 0; i < 3000 && !req; i++) {
+      sim.step();
+      req = sim.pendingDecisionRequests().find((d) => d.kind === "hazard_response");
+    }
+    expect(req).toBeDefined();
+    sim.enqueue({ type: "resolveDecision", result: { requestId: req!.id, choice: "request_operator", confidence: 1, rationale: "test", provider: "rules", latencyMs: 0 } });
+    sim.step();
+    expect(sim.operatorRequests().map((d) => d.id)).toContain(req!.id);
+    const m = sim.machine(req!.machineId)!;
+    // Nobody answers. The person leaves; the question should not hold the machine forever.
+    sim.enqueue({ type: "removePeople" });
+    for (let i = 0; i < 1200 && m.pendingDecision; i++) sim.step();
+    expect(m.pendingDecision).toBeNull();
+    expect(sim.operatorRequests()).toHaveLength(0);
+    expect(sim.events.some((e) => e.text.includes(`withdraws ${req!.id}`))).toBe(true);
+  });
+});
