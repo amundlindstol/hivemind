@@ -45,6 +45,12 @@ describe("offline planner", () => {
     expect(plan.notes.length).toBeGreaterThan(0);
   });
 
+  it("names the site's materials when asked for one it doesn't have", () => {
+    const { plan } = planOffline("Haul 100 t of granite to the crusher", sim);
+    expect(plan.tasks).toEqual([]);
+    expect(plan.notes).toMatch(/no granite.*gravel \(pile A\).*sand \(pile B\) and rock \(pile C\)/);
+  });
+
   it("parks on 'stop everything'", () => {
     const { plan } = planOffline("Stop everything", sim);
     expect(plan.tasks.map((t) => t.kind)).toEqual(["park"]);

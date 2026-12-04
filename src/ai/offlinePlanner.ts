@@ -175,7 +175,11 @@ export function planOffline(prompt: string, sim: Simulation): OfflinePlanResult 
 
   if (tasks.length === 0) {
     // Never invent work: an unrecognised request starts nothing.
-    notes.push(
+    const material = text.match(/\b\d+\s*(?:t|tons?|tonnes?)\s+of\s+([a-z]+)/)?.[1] ?? text.match(/\b(?:haul|move|bring|take|deliver)\s+(?:the\s+|some\s+)?([a-z]+)\s+(?:from|to)\b/)?.[1];
+    if (material && !["it", "them", "material", "stuff", "everything"].includes(material)) {
+      const have = sim.piles.map((p) => `${p.def.material} (pile ${p.def.id})`);
+      notes.push(`There's no ${material} on this site. It has ${have.slice(0, -1).join(", ")} and ${have.at(-1)}.`);
+    } else notes.push(
       "The offline parser didn't recognise a task. It understands hauling (\"haul 120 t of gravel from pile A to the crusher\"), clearing (\"clear the rockfall\"), surveys (\"survey the pit\"), parking, no-go zones (\"avoid the main road\") and \"then\" for ordering. Add an API key for free-form requests.",
     );
   }
