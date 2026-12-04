@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { planOffline } from "../src/ai/offlinePlanner";
 import { decideByRules } from "../src/ai/providers/rules";
 import { runHeadless, runUntilMissionDone } from "../src/sim/headless";
 import { Simulation } from "../src/sim/simulation";
@@ -128,5 +129,20 @@ describe("simulation", () => {
     sim.step();
     expect(req.status).toBe("resolved");
     expect(m.pendingDecision).toBeNull();
+  });
+});
+
+describe("stalled tasks", () => {
+  it("says so when no capable machine is left, and recovers after a repair", () => {
+    const sim = new Simulation({ seed: 3 });
+    const { plan } = planOffline("Clear the rockfall on the north road", sim);
+    sim.enqueue({ type: "applyPlan", missionId: "M1", prompt: "x", plan, source: "test" });
+    for (const m of sim.machines) if (m.kind === "excavator") sim.enqueue({ type: "breakMachine", machineId: m.id });
+    for (let i = 0; i < 20; i++) sim.step();
+    const t = sim.tasks.find((x) => x.spec.kind === "clear")!;
+    expect(t.note).toMatch(/stalled: no working excavator/);
+    for (const m of sim.machines) if (m.kind === "excavator") sim.enqueue({ type: "repairMachine", machineId: m.id });
+    for (let i = 0; i < 20; i++) sim.step();
+    expect(t.note).not.toMatch(/stalled/);
   });
 });

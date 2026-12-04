@@ -374,6 +374,7 @@ export class Simulation {
         t.startedTick ??= this.tick;
       }
       const spec = t.spec;
+      this.noteStall(t);
       if (spec.kind === "haul") {
         const pile = this.pile(spec.from)!;
         t.progress = Math.min(1, t.delivered / spec.tonnes);
@@ -399,6 +400,28 @@ export class Simulation {
       this.mission.doneTick = this.tick;
       const ok = this.tasks.filter((t) => t.status === "done").length;
       this.log("plan", `Mission ${this.mission.id} finished: ${ok}/${this.tasks.length} tasks done in ${((this.tick - this.mission.startedTick) / TICK_HZ).toFixed(0)} s.`);
+    }
+  }
+
+  /**
+   * A task nobody can do (every capable machine broken) shouldn't look like it's just slow.
+   * Say so on the task once, and clear the note when a machine is repaired.
+   */
+  private noteStall(t: TaskRuntime): void {
+    const need: Partial<Record<TaskSpec["kind"], Machine["kind"][]>> = { haul: ["truck", "loader"], clear: ["excavator"] };
+    const kinds = need[t.spec.kind];
+    if (!kinds) return;
+    const missing = kinds.filter((k) => this.machines.every((m) => m.kind !== k || m.broken));
+    const STALL = "stalled: ";
+    if (missing.length) {
+      const note = `${STALL}no working ${missing.join(" or ")}. Repair one or cancel the mission.`;
+      if (t.note !== note) {
+        t.note = note;
+        this.log("task", `Task ${t.spec.id} is stalled: every ${missing.join(" and every ")} is out of service.`);
+      }
+    } else if (t.note.startsWith(STALL)) {
+      t.note = "";
+      this.log("task", `Task ${t.spec.id} can continue.`);
     }
   }
 
@@ -441,10 +464,11 @@ export class Simulation {
         .filter((m) => m.kind === "excavator" && !m.broken && !m.pendingDecision && (this.isAvailable(m) || m.job?.type === "serve"))
         .sort((a, b) => this.cost(a.cell, target.def.workSpot) - this.cost(b.cell, target.def.workSpot))[0];
       if (!exc) {
-        t.note = "waiting for a free excavator";
+        if (!t.note.startsWith("stalled")) t.note = "waiting for a free excavator";
         continue;
       }
       if (exc.job) this.abortJob(exc, "reassigned to clearing");
+      t.note = "";
       exc.job = { type: "clear", taskId: t.spec.id, targetId: target.def.id, phase: "to_spot", progress: 0 };
       exc.thought = `Assigned to clear ${target.def.name}.`;
       this.log("auction", `${exc.name} assigned to ${t.spec.id} (${target.def.name}).`, exc.id);
