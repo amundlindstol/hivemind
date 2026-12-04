@@ -1,4 +1,5 @@
 /** Recordings: (seed, timed commands). Enough to replay any run exactly, AI output included. */
+import { fingerprint } from "./sim/fingerprint";
 import type { Simulation } from "./sim/simulation";
 import type { TimedCommand } from "./sim/types";
 
@@ -10,6 +11,8 @@ export interface Recording {
   endTick: number;
   note: string;
   commands: TimedCommand[];
+  /** Fingerprint of the state at endTick (absent in older files). A replay must reproduce it. */
+  endHash?: string;
 }
 
 export function makeRecording(sim: Simulation, note = ""): Recording {
@@ -21,6 +24,7 @@ export function makeRecording(sim: Simulation, note = ""): Recording {
     endTick: sim.tick,
     note,
     commands: structuredClone(sim.recorded),
+    endHash: fingerprint(sim),
   };
 }
 

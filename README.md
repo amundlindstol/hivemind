@@ -35,7 +35,8 @@ model, and every layer is deliberately boring where it should be.
 
 Every AI output enters the simulation as a **command** with a tick number, so a run
 is a pure function of `(seed, commands)`. Export a run and it replays bit-for-bit
-without calling any model again.
+without calling any model again; the recording carries a fingerprint of the final
+state, and the app checks that the replay reproduces it.
 
 ## Run it
 

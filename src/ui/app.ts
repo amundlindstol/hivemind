@@ -7,6 +7,7 @@ import { AiHost, type DecisionEngine, type PlannerMode, type PlannerTrace } from
 import { Director, type DirectorApi, SHOWCASE } from "../director";
 import { type Recording, downloadJson, makeRecording, parseRecording } from "../recording";
 import { SceneView, STATE_COLORS } from "../render/scene";
+import { fingerprint } from "../sim/fingerprint";
 import { describeTask, jobTaskId, Simulation } from "../sim/simulation";
 import { DT, type DecisionRequest, type Machine, type SimEvent } from "../sim/types";
 import { fmtTime, h, renderIf } from "./dom";
@@ -499,7 +500,14 @@ export class App {
         }
         if (this.sim.tick >= rec.endTick) {
           this.paused = true;
-          this.toast("Replay finished. Reset to take control.");
+          const hash = fingerprint(this.sim);
+          this.toast(
+            !rec.endHash
+              ? "Replay finished. Reset to take control."
+              : hash === rec.endHash
+                ? `Replay finished and matches the original run exactly (state ${hash}). Reset to take control.`
+                : `Replay finished but diverged from the original (${hash} ≠ ${rec.endHash}): it was recorded with a different build, or edited.`,
+          );
           this.refreshControls();
           break;
         }
