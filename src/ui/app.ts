@@ -613,11 +613,25 @@ export class App {
     return wrap;
   }
 
+  private readonly firstDelivery = new Map<string, { tick: number; tonnes: number }>();
+
   private refreshTasks(): void {
     const sim = this.sim;
     const m = sim.mission;
     this.el.missionTitle.textContent = m ? `${m.id} · ${m.plan.summary}${m.doneTick !== null ? ` · finished at ${fmtTime(m.doneTick)}` : ""}` : "";
-    const key = JSON.stringify(sim.tasks.map((t) => [t.spec.id, t.status, Math.round(t.progress * 100), t.assignees, t.note]));
+    // Rough ETA: the delivery rate measured from the first delivery on (the first trip carries the start-up lag),
+    // bucketed to 10 s so the panel doesn't re-render every tick.
+    const eta = (t: (typeof sim.tasks)[number]): string => {
+      if (t.spec.kind !== "haul" || t.status !== "active" || t.delivered <= 0) return "";
+      const k = `${m?.id}:${t.spec.id}`;
+      const first = this.firstDelivery.get(k) ?? { tick: sim.tick, tonnes: t.delivered };
+      this.firstDelivery.set(k, first);
+      if (t.delivered <= first.tonnes) return "";
+      const rate = (t.delivered - first.tonnes) / Math.max(1, sim.tick - first.tick);
+      const left = Math.ceil((t.spec.tonnes - t.delivered) / rate / 100) * 100;
+      return left > 0 ? `~${fmtTime(left)} left` : "";
+    };
+    const key = JSON.stringify(sim.tasks.map((t) => [t.spec.id, t.status, Math.round(t.progress * 100), t.assignees, t.note, eta(t)]));
     renderIf(this.el.tasks, key, () =>
       sim.tasks.length
         ? sim.tasks.map((t) =>
@@ -625,7 +639,7 @@ export class App {
               "div.task",
               h("div.name", h("span", h("b.mono", t.spec.id), " ", h("span.small.muted", describeTask(t.spec))), h(`span.status.${t.status}`, t.status)),
               t.spec.kind === "haul" ? h("div.bar", h("i", { style: { width: `${Math.round(t.progress * 100)}%` } })) : null,
-              h("div.small.muted", [t.assignees.length ? `working: ${t.assignees.join(", ")}` : "", t.spec.dependsOn.length ? `after ${t.spec.dependsOn.join(", ")}` : "", t.spec.kind === "haul" ? `${t.delivered.toFixed(0)}/${t.spec.tonnes} t` : "", t.note].filter(Boolean).join(" · ")),
+              h("div.small.muted", [t.assignees.length ? `working: ${t.assignees.join(", ")}` : "", t.spec.dependsOn.length ? `after ${t.spec.dependsOn.join(", ")}` : "", t.spec.kind === "haul" ? `${t.delivered.toFixed(0)}/${t.spec.tonnes} t` : "", eta(t), t.note].filter(Boolean).join(" · ")),
             ),
           )
         : [h("div.small.muted", "Idle.")],
