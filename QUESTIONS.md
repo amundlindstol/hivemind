@@ -86,3 +86,15 @@ routes. All in `src/sim/fleet.ts`, `src/sim/site.ts` and the top of
 - **Worth 10 minutes of your time:** skim the labels. If you'd decide differently
   as an operator, change them; the point of the eval is that it encodes *your*
   judgement, not mine.
+
+## 9. Should unanswered operator questions expire?
+
+If nobody answers an operator card, the machine stays stopped (the safe default).
+I added one exception: a question about a person or an unclassified object is
+withdrawn once the fleet stops tracking it for 3 s, because the question no longer
+makes sense. Rockfall questions never expire.
+
+- **Default:** keep it that way. A real deployment might rather keep the card and
+  log that the hazard cleared, so the operator still sees what happened.
+- **Question:** would Hive's operators expect a timeout that picks a safe action
+  (e.g. "wait") after N minutes, or should a stopped machine always need a human?
