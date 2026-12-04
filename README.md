@@ -7,6 +7,8 @@ validated task graph. Deterministic code runs the fleet. A fast decision engine
 handles ambiguous moments, and anything it isn't confident about goes to you, the
 remote operator.
 
+![The console mid-showcase: the excavator clears a rockfall that a truck just reported, while haulers keep cycling](docs/screenshot.png)
+
 ```
 "Clear the rockfall on the north road and haul 240 t of gravel from pile A
  to the crusher with 4 trucks, then park."
