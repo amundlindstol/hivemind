@@ -15,6 +15,8 @@ export const config = {
   rateLimitPerHour: num(process.env.RATE_LIMIT_PER_HOUR, 60),
   /** Hard daily cap on AI calls for the whole server (protects the bill). */
   dailyCap: num(process.env.DAILY_CALL_CAP, 1500),
+  /** Trust X-Forwarded-For for the client IP. Only set this behind a reverse proxy that sets it. */
+  trustProxy: process.env.TRUST_PROXY === "1",
 };
 
 /** USD per million tokens (input, output). Used only for the cost read-out in the UI. */

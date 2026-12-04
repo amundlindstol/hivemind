@@ -56,7 +56,8 @@ decisions come from the rule engine. To use real models, copy `.env.example` to
   **The request format in `server/jev.ts` is unverified** (see QUESTIONS.md).
 
 The browser never sees a key. The server is a thin proxy: it builds the prompts
-itself from a validated site brief, rate-limits per IP and has a daily cap.
+itself from a validated site brief, rate-limits per IP and has a daily cap. Behind a
+reverse proxy, set `TRUST_PROXY=1` so the limiter sees the real client address.
 
 Production: `npm run build && npm start` serves the built app and the API from one
 Node process.
