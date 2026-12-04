@@ -61,7 +61,8 @@ the task note: `stalled: no working excavator`. Repair it.
 
 ## 2:50 Replay (10 s)
 
-Press **Export**, then **Replay…** and pick the downloaded file.
+Press **Export**, then **Replay…** and pick the downloaded file. At the end the app
+confirms the replay reproduced the original state exactly.
 
 > "Every AI answer entered the simulation as a timed command, so the whole run
 > replays bit-for-bit without calling a model again. Every surprising behaviour
