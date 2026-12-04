@@ -806,12 +806,15 @@ export class App {
     };
     const truckWaitLoader = avg("truck", ["waiting_load"]);
     const loaderIdle = avg("loader", ["waiting_load"]);
+    const truckTraffic = avg("truck", ["queued"]);
     const hint =
       total < 600
         ? "Gathering data…"
         : truckWaitLoader > 0.2
           ? `Loader-bound: active trucks spend ${Math.round(truckWaitLoader * 100)}% of their time waiting at a loader. Fewer trucks would haul about as much.`
-          : loaderIdle > 0.4
+          : truckTraffic > 0.15
+            ? `Traffic-bound: active trucks spend ${Math.round(truckTraffic * 100)}% of their time waiting for each other (the one-lane ramp, head-ons). More trucks mostly add queueing.`
+            : loaderIdle > 0.4
             ? `Truck-bound: active loaders wait for trucks ${Math.round(loaderIdle * 100)}% of the time. More trucks would raise throughput.`
             : "Balanced: neither trucks nor loaders spend much time waiting for each other.";
     return [
