@@ -20,8 +20,17 @@ for (let seed = 1; seed <= n; seed++) {
   const prompt = prompts[seed % prompts.length]!;
   sim.enqueue({ type: "applyPlan", missionId: "m", prompt, plan: planOffline(prompt, sim).plan, source: "offline" });
   const events: string[] = [];
+  // Every third seed, the operator changes their mind mid-run: cancel and start another mission.
+  const switchAt = seed % 3 === 0 ? r.int(10, 60) * 50 : -1;
   let done = false;
   for (let t = 0; t < 20000 && !done; t += 50) {
+    if (t === switchAt) {
+      // Half of them cancel first; the others replace the running mission directly.
+      if (seed % 6 !== 0) sim.enqueue({ type: "cancelMission" });
+      const next = prompts[(seed + 1) % prompts.length]!;
+      sim.enqueue({ type: "applyPlan", missionId: "m2", prompt: next, plan: planOffline(next, sim).plan, source: "offline" });
+      events.push(`switch@${t}`);
+    }
     if (r.chance(0.02)) {
       const c = { x: r.int(2, 46), y: r.int(6, 28) };
       sim.enqueue({ type: "spawnPerson", cell: c });
@@ -44,7 +53,7 @@ for (let seed = 1; seed <= n; seed++) {
     for (const [tt, id] of setTimeoutTick) if (tt === t) sim.enqueue({ type: "repairMachine", machineId: id });
     if (t === 9000) sim.enqueue({ type: "removePeople" });
     runHeadless(sim, 50, { operatorDelayTicks: 60 });
-    done = sim.mission?.doneTick != null;
+    done = sim.mission?.doneTick != null && (switchAt < 0 || sim.mission.id === "m2");
   }
   setTimeoutTick.length = 0;
   totalIncidents += sim.metrics.incidents;

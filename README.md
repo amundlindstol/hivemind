@@ -116,7 +116,7 @@ tests/           vitest: determinism, safety, recovery, planning, validation
 
 ```bash
 npm test                     # unit + scenario tests
-npm run fuzz -- 60           # 60 seeds of random people, debris and breakdowns
+npm run fuzz -- 60           # 60 seeds of random people, debris, breakdowns and mission changes
 npm run showcase:headless    # the showcase script without a browser
 npm run eval                 # compare decision engines on labelled cases
 ```
