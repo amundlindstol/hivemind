@@ -433,6 +433,7 @@ export class App {
         this.view.layers[name] = on;
         this.refreshControls();
       },
+      tab: (name) => this.setTab(name),
     };
   }
 

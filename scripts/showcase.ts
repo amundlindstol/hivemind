@@ -20,6 +20,7 @@ const api: DirectorApi = {
   repair: (id) => sim.enqueue({ type: "repairMachine", machineId: id }),
   select: () => {},
   layer: () => {},
+  tab: () => {},
 };
 director.start();
 const until = Number(process.argv[4] ?? 600);

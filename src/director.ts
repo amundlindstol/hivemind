@@ -17,6 +17,7 @@ export interface DirectorApi {
   repair(id: string): void;
   select(id: string | null): void;
   layer(name: "sensors" | "freshness" | "paths" | "tracks", on: boolean): void;
+  tab(name: "events" | "decisions" | "productivity"): void;
 }
 
 export const SHOWCASE: DirectorStep[] = [
@@ -62,7 +63,12 @@ export const SHOWCASE: DirectorStep[] = [
     caption: "Toggle 'freshness' to see how recently each part of the site was observed. Dark areas are stale.",
     action: (a) => a.layer("freshness", true),
   },
-  { at: 275, caption: "Everything above was deterministic given the commands. Export the run and it replays exactly, AI answers included.", action: (a) => a.layer("freshness", false) },
+  {
+    at: 275,
+    caption: "The Productivity tab shows where the fleet's time went: hauling, queueing at the loader, traffic and safety stops, and what the bottleneck is.",
+    action: (a) => (a.layer("freshness", false), a.tab("productivity")),
+  },
+  { at: 300, caption: "Everything above was deterministic given the commands. Export the run and it replays exactly, AI answers included.", action: (a) => a.tab("events") },
 ];
 
 export class Director {
