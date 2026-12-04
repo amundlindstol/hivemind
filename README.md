@@ -1,0 +1,122 @@
+# Hivemind
+
+**A fleet of autonomous site machines that coordinate live in the browser.** Haul
+trucks, wheel loaders, an excavator and a survey drone share one quarry, one map and
+one goal. You type the goal in plain language. An LLM turns it into a typed,
+validated task graph. Deterministic code runs the fleet. A fast decision engine
+handles ambiguous moments, and anything it isn't confident about goes to you, the
+remote operator.
+
+```
+"Clear the rockfall on the north road and haul 240 t of gravel from pile A
+ to the crusher with 4 trucks, then park."
+```
+
+![architecture: prompt → System 2 planner → validator → fleet controller → machines; System 1 decisions with operator hand-over](docs/architecture.svg)
+
+## Why it's built this way
+
+Real autonomous fleets don't fail because the model isn't clever enough. They fail
+at the seams: free-form AI output reaching actuators, a perception stack that
+over-trusts itself, traffic deadlocks on a single-lane ramp, nobody to ask when the
+system is unsure. This demo is a small end-to-end version of the stack around the
+model, and every layer is deliberately boring where it should be.
+
+| Layer | What it does | AI? |
+| --- | --- | --- |
+| **System 2: mission planner** | Natural language → typed `MissionPlan` (haul / clear / survey / park tasks with dependencies, no-go zones). Claude via structured outputs, or an offline parser. | LLM, slow, rare |
+| **Validator** | Strict zod schema, then semantic checks against the live site: routes exist on the fleet's map, materials match dumps, piles aren't over-committed, no cycles, no-go zones respected. Errors are fed back to the LLM for repair (max 3 attempts). | No |
+| **Fleet controller** | Contract-net auction for trips, loader/excavator assignment, A* on the *shared known map*, cell reservations, one-lane corridor locks with fairness, deadlock breaking (yield, pull aside, back out of the ramp). | No |
+| **Perception** | Each machine has range, field of view, occlusion, noise, misclassification and ghost detections. Detections are fused into shared tracks; debris enters the map only when seen. The drone patrols to keep the map fresh. | No (simulated sensors) |
+| **Safety layer** | Deterministic stop/slow zones around *perceived* people with hysteresis. Always overrides job logic. A ground-truth incident counter checks it (fuzzed: 0 incidents). | No |
+| **System 1: typed decisions** | Small closed questions ("person 12 m ahead and I've been stopped 8 s: wait, reroute or call the operator?") answered with an enum choice and a confidence, by rules, Claude or Jev. Below 0.55 confidence → remote operator. | Fast model or rules |
+
+Every AI output enters the simulation as a **command** with a tick number, so a run
+is a pure function of `(seed, commands)`. Export a run and it replays bit-for-bit
+without calling any model again.
+
+## Run it
+
+```bash
+npm install
+npm run dev          # web on :5173, API on :8787
+```
+
+Open http://localhost:5173 and press **Watch the showcase**, or pick a preset prompt.
+
+Without any keys everything works offline: the planner is a deterministic parser and
+decisions come from the rule engine. To use real models, copy `.env.example` to
+`.env` and set:
+
+- `ANTHROPIC_API_KEY`: Claude for the planner and as a decision engine
+  (`PLANNER_MODEL` defaults to `claude-haiku-5-5`).
+- `TYPESAFE_API_KEY`: TypeSafe AI's Jev System One model as a decision engine.
+  **The request format in `server/jev.ts` is unverified** (see QUESTIONS.md).
+
+The browser never sees a key. The server is a thin proxy: it builds the prompts
+itself from a validated site brief, rate-limits per IP and has a daily cap.
+
+Production: `npm run build && npm start` serves the built app and the API from one
+Node process.
+
+### Things to try
+
+- **Worker tool:** drop a person on a haul road. Watch the sensors pick them up (cyan
+  rings are what the fleet believes), the safety layer stop machines, and a decision
+  after a few seconds stopped.
+- **Rockfall tool:** block the north road. The first truck to see it asks whether to
+  reroute or request clearing; the excavator gets a new task.
+- **Breakdown tool:** break a truck mid-trip; its work goes back to the auction.
+- **Layers:** sensors, fleet beliefs, map freshness, cell reservations.
+- **Decisions tab:** every decision with engine, latency, cost, and the rule engine's
+  shadow answer for comparison.
+- **Export / Replay:** download a run, reload, replay it exactly.
+
+## Cost
+
+A mission plan is one structured-output call (≈1.5k input + 0.5k output tokens):
+about $0.0004 on Haiku. Decisions are tiny and only happen on exceptions (a few per
+minute at most). Jev is priced at $42 per billion input tokens, which makes a
+decision effectively free. The demo also runs with zero AI calls.
+
+## Code map
+
+```
+src/sim/         deterministic simulation (no DOM, runs in Node)
+  simulation.ts    the fleet: commands → perception → tasks → auction → motion → safety
+  traffic.ts       cell reservations, one-lane corridors
+  perception.ts    sensors, track fusion, shared known map
+  pathfinding.ts   A* (octile, no corner cutting)
+  site.ts          the quarry layout
+src/ai/          planner schema, validator, offline parser, prompts, decision engines
+server/          API proxy (Claude, Jev), rate limiting
+src/render/      Three.js scene, procedural machine models, terrain
+src/ui/          console UI
+scripts/         headless runs, fuzzing, showcase debugging
+tests/           vitest: determinism, safety, recovery, planning, validation
+```
+
+```bash
+npm test                     # unit + scenario tests
+npm run fuzz -- 60           # 60 seeds of random people, debris and breakdowns
+npm run showcase:headless    # the showcase script without a browser
+```
+
+## How this maps to real retrofit autonomy
+
+- **Mixed fleets, one brain:** the auction and traffic layer don't care what the
+  machine is; capabilities come from a spec. Retrofitting a new machine type is a
+  new spec and a job type.
+- **Remote operation as a first-class mode:** low confidence is a normal outcome, not
+  an error. The operator card shows the question, the engine's answer and its
+  confidence, and the operator's choice goes through the same typed command path.
+- **Typed AI boundaries:** neither the LLM nor the decision model can emit anything
+  the controller can't validate. A bad plan is rejected, not half-executed.
+- **Honest perception:** the controller plans on what the fleet has seen, not on
+  ground truth, which is why a rockfall has to be discovered before it is avoided.
+- **Replayable incidents:** deterministic replays make every surprising behaviour a
+  test case.
+
+## License
+
+MIT

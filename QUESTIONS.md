@@ -3,3 +3,72 @@
 Questions that came up while building autonomously. Nothing here blocks the work:
 each one lists the default I picked so you can just confirm or override.
 
+## 1. Jev API shape is a guess
+
+I couldn't load typesafe.ai docs from the build environment (fetch was blocked), so
+`server/jev.ts` sends my best guess at the request body:
+`{ model: "jev-latest", state, queries: [{ name, question, type: { enum } }] }` to
+`POST https://api.typesafe.ai/v1/systemone`, and parses the reply defensively
+(`extractDecision` accepts several plausible shapes).
+
+- **Default:** keep the guess, clearly marked UNVERIFIED in code and README. The UI
+  disables the Jev button unless `TYPESAFE_API_KEY` is set.
+- **Need from you:** if you have early access, paste one real request/response pair
+  (or the docs page) and I'll make the adapter exact.
+
+## 2. The LLM paths are untested against the live API
+
+There was no `ANTHROPIC_API_KEY` in the build environment. The Claude planner and
+Claude decision engine type-check against the SDK and the server answers 503
+cleanly without a key, but no real call was made.
+
+- **Default:** offline planner + rules engine are the zero-config experience; Auto
+  mode picks the LLM when the server reports a key.
+- **To do on your side:** put a key in `.env`, run `npm run dev`, try a few prompts.
+  Watch the planner trace panel: it shows each attempt, validator errors and cost.
+
+## 3. Which model for the planner?
+
+- **Default:** `claude-haiku-5-5` for both planner and decisions (cheapest; a
+  mission costs a fraction of a cent). `PLANNER_MODEL` in `.env` switches it, e.g. to
+  `claude-sonnet-5-5` if Haiku plans badly on tricky prompts.
+
+## 4. Where should this be hosted?
+
+The front end is static (Vite build). The API is one small Node process.
+
+- **Default:** nothing deployed. The build serves `dist/` from the same Node server
+  (`npm run build && npm run start:api`), so any single-container host works
+  (Fly.io, Railway, Render, a small VPS). A static-only deploy (GitHub Pages,
+  Netlify) also works: the UI falls back to offline mode when `/api` is missing.
+- **Question:** do you want a public link with your API key behind the rate limiter
+  (60 requests per IP per hour plus a daily cap), or offline-only for the public
+  link and live AI only when you demo it yourself?
+
+## 5. How "Hive-specific" should the framing be?
+
+I kept the site generic (a fictional Norwegian quarry, "Fjellbrudd") and didn't use
+Hive Autonomy's name, logo or machine models anywhere in the app.
+
+- **Default:** neutral demo; the README has a section on how it maps to the problems
+  Hive works on (retrofit autonomy, mixed fleets, remote operation, safety).
+- **Question:** do you want a short cover-letter style paragraph or a 2-minute
+  screen-recording script aimed at them? (Easy to add.)
+
+## 6. 3D vs 2D
+
+- **Default:** Three.js 3D with procedural machines (no external assets, so no
+  licensing questions and a small bundle). Runs fine in software rendering; on a
+  laptop GPU it's smooth.
+- If you'd rather have a crisp top-down 2D "operations map" (closer to a real fleet
+  management UI), the sim is renderer-agnostic, so it can be added beside the 3D view.
+
+## 7. Realism knobs
+
+Picked for a lively demo rather than realism: 5 m cells, 30 t haulers, 10 t loader
+bucket, 6 s cycles, people leave the work area after 60 s, the drone patrols haul
+routes. All in `src/sim/fleet.ts`, `src/sim/site.ts` and the top of
+`src/sim/simulation.ts`.
+
+- **Default:** keep. Tell me if you want e.g. real-world speeds and a longer, calmer
+  showcase.

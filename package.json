@@ -14,7 +14,10 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "headless": "tsx scripts/headless.ts"
+    "headless": "tsx scripts/headless.ts",
+    "fuzz": "tsx scripts/fuzz.ts",
+    "showcase:headless": "tsx scripts/showcase.ts",
+    "start": "NODE_ENV=production tsx server/index.ts"
   },
   "license": "MIT",
   "dependencies": {
