@@ -1,6 +1,8 @@
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
+  // Relative asset paths so the static build also works under a sub-path (GitHub Pages).
+  base: "./",
   server: {
     port: 5173,
     proxy: {

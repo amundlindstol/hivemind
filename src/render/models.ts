@@ -89,7 +89,7 @@ function statusRing(radius: number): THREE.Mesh {
 
 function buildTruck(): MachineModel {
   const root = new THREE.Group();
-  const s = 0.9; // overall scale
+  const s = 0.8; // overall scale (a little under real size so queued trucks don't overlap)
   const g = new THREE.Group();
   g.scale.setScalar(s);
   root.add(g);

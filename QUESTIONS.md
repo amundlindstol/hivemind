@@ -41,6 +41,10 @@ The front end is static (Vite build). The API is one small Node process.
   (`npm run build && npm run start:api`), so any single-container host works
   (Fly.io, Railway, Render, a small VPS). A static-only deploy (GitHub Pages,
   Netlify) also works: the UI falls back to offline mode when `/api` is missing.
+- **Ready to go:** `.github/workflows/pages.yml` deploys the static, offline-mode
+  demo to GitHub Pages. It only runs when you start it by hand (Actions tab → "Deploy
+  static demo to Pages"), after setting Settings → Pages → Source to "GitHub
+  Actions". Note: Pages on a private repo needs a paid GitHub plan.
 - **Question:** do you want a public link with your API key behind the rate limiter
   (60 requests per IP per hour plus a daily cap), or offline-only for the public
   link and live AI only when you demo it yourself?

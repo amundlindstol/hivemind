@@ -58,3 +58,4 @@ for (let seed = 1; seed <= n; seed++) {
 }
 
 console.log(`\n${n - fails}/${n} finished, incidents=${totalIncidents}`);
+if (fails > 0 || totalIncidents > 0) process.exit(1);
