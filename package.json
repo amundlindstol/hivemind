@@ -2,7 +2,7 @@
   "name": "hivemind",
   "version": "0.1.0",
   "private": true,
-  "description": "Autonomous construction-site fleet demo: a two-speed AI brain (slow LLM mission planner + fast typed decisions) over a deterministic simulation.",
+  "description": "Autonomous quarry fleet demo: a two-speed AI brain (slow LLM mission planner + fast typed decisions) over a deterministic simulation.",
   "type": "module",
   "scripts": {
     "dev": "concurrently -k -n web,api -c cyan,magenta \"vite\" \"tsx watch server/index.ts\"",
@@ -24,13 +24,13 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",
     "three": "^0.187.0",
+    "tsx": "^4.23.15",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/three": "^0.187.0",
     "concurrently": "^10.1.0",
-    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vitest": "^5.1.2"
