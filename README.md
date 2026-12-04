@@ -117,6 +117,7 @@ src/sim/         deterministic simulation (no DOM, runs in Node)
   traffic.ts       cell reservations, one-lane corridors
   perception.ts    sensors, track fusion, shared known map
   pathfinding.ts   A* (octile, no corner cutting)
+  productivity.ts  throughput, time shares, bottleneck verdict
   site.ts          the quarry layout
 src/ai/          planner schema, validator, offline parser, prompts, decision engines
 server/          API proxy (Claude, Jev), rate limiting
