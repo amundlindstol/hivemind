@@ -489,7 +489,7 @@ export class Simulation {
       if (remaining <= 0.5) continue;
       const planned = Math.min(b.truck.spec.capacity, remaining);
       b.task.inFlight += planned;
-      b.truck.job = { type: "haul", taskId: spec.id, pileId: spec.from, dumpId: spec.to, phase: "to_pile", timer: planned };
+      b.truck.job = { type: "haul", taskId: spec.id, pileId: spec.from, dumpId: spec.to, phase: "to_pile", timer: planned, spot: this.chooseTruckSpot(b.truck, pile) };
       awarded.add(b.truck.id);
       const rivals = bids.filter((x) => x.task === b.task && x.truck !== b.truck && !awarded.has(x.truck.id)).slice(0, 2);
       const rivalText = rivals.length ? ` vs ${rivals.map((r) => `${r.truck.id} ${r.bid.toFixed(0)}`).join(", ")}` : "";
@@ -562,6 +562,22 @@ export class Simulation {
       m.job = { type: "park", taskId: null, spot: m.home };
       m.thought = "Nothing to do: returning to my parking spot.";
     }
+  }
+
+  /** Pick a loading position: free and not targeted by another truck, primary first. */
+  private chooseTruckSpot(m: Machine, pile: PileState): Cell {
+    const spots = [pile.def.truckSpot, ...pile.def.altTruckSpots];
+    const taken = (c: Cell) => {
+      const owner = this.traffic.ownerOf(c.x, c.y);
+      if (owner && owner !== m.id) return true;
+      return this.machines.some((o) => o !== m && o.job?.type === "haul" && o.job.phase !== "to_dump" && o.job.phase !== "dumping" && o.job.spot.x === c.x && o.job.spot.y === c.y);
+    };
+    const blockedHard = (c: Cell) => {
+      const owner = this.traffic.ownerOf(c.x, c.y);
+      return !!owner && owner !== m.id && !!this.machine(owner)?.broken;
+    };
+    const usable = spots.filter((c) => !blockedHard(c));
+    return usable.find((c) => !taken(c)) ?? usable[0] ?? pile.def.truckSpot;
   }
 
   private pileCommitted(pileId: string): number {
@@ -697,7 +713,14 @@ export class Simulation {
           this.abortJob(m, `${pile.def.name} is empty`);
           return false;
         }
-        const r = this.drive(m, pile.def.truckSpot);
+        if (m.waitTicks > 15 && m.waitTicks % 15 === 0) {
+          const better = this.chooseTruckSpot(m, pile);
+          if (better.x !== job.spot.x || better.y !== job.spot.y) {
+            job.spot = better;
+            m.thought = `Switching to the other loading position at ${pile.def.name}.`;
+          }
+        }
+        const r = this.drive(m, job.spot);
         if (r === "arrived") {
           job.phase = "loading";
           m.thought = `At ${pile.def.name}, waiting for the loader.`;
@@ -795,15 +818,10 @@ export class Simulation {
     }
     m.speed = 0;
     const truck = this.machines.find(
-      (t) =>
-        t.job?.type === "haul" &&
-        t.job.pileId === pile.def.id &&
-        t.job.phase === "loading" &&
-        t.cell.x === pile.def.truckSpot.x &&
-        t.cell.y === pile.def.truckSpot.y,
+      (t) => t.job?.type === "haul" && t.job.pileId === pile.def.id && t.job.phase === "loading" && t.cell.x === t.job.spot.x && t.cell.y === t.job.spot.y,
     );
     const pileCenter = centroid(pile.def.cells);
-    const truckCenter = cellCenter(pile.def.truckSpot);
+    const truckCenter = truck ? cellCenter(truck.cell) : cellCenter(pile.def.truckSpot);
     const cycle = Math.round(m.spec.cycleSeconds * TICK_HZ);
     if (!truck || pile.tonnes <= 0.01) {
       // Idle at the face: settle the bucket, face the pile.

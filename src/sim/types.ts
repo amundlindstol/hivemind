@@ -52,7 +52,17 @@ export interface Articulation {
 }
 
 export type Job =
-  | { type: "haul"; taskId: string; pileId: string; dumpId: string; phase: "to_pile" | "loading" | "to_dump" | "dumping"; timer: number }
+  | {
+      type: "haul";
+      taskId: string;
+      pileId: string;
+      dumpId: string;
+      phase: "to_pile" | "loading" | "to_dump" | "dumping";
+      /** Planned tonnes for this trip (then: tip countdown while dumping). */
+      timer: number;
+      /** Loading position chosen at the pile. */
+      spot: Cell;
+    }
   | { type: "dispose"; dumpId: string; phase: "to_dump" | "dumping"; timer: number }
   | { type: "serve"; pileId: string; phase: "to_spot" | "working"; timer: number }
   | { type: "clear"; taskId: string; targetId: string; phase: "to_spot" | "digging"; progress: number }

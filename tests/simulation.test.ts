@@ -1,0 +1,103 @@
+import { describe, expect, it } from "vitest";
+import { decideByRules } from "../src/ai/providers/rules";
+import { runHeadless, runUntilMissionDone } from "../src/sim/headless";
+import { Simulation } from "../src/sim/simulation";
+import type { DecisionRequest } from "../src/sim/types";
+import { startMission, stateHash } from "./helpers";
+
+describe("simulation", () => {
+  it("completes a haul mission and parks", () => {
+    const sim = new Simulation({ seed: 3 });
+    startMission(sim, "Haul 120 t of gravel from pile A to the crusher, then park.");
+    runUntilMissionDone(sim, 9000);
+    expect(sim.mission!.doneTick).not.toBeNull();
+    expect(sim.metrics.tonnesDelivered).toBeCloseTo(120);
+    expect(sim.dump("crusher")!.received.gravel).toBeCloseTo(120);
+    expect(sim.pile("A")!.tonnes).toBeCloseTo(540 - 120);
+    expect(sim.machines.filter((m) => m.kind !== "drone").every((m) => m.state === "parked")).toBe(true);
+  });
+
+  it("is deterministic and replays bit-for-bit from recorded commands", () => {
+    const run = () => {
+      const sim = new Simulation({ seed: 9 });
+      startMission(sim, "Haul 90 t of rock from pile C to the crusher");
+      runHeadless(sim, 300);
+      sim.enqueue({ type: "spawnPerson", cell: { x: 20, y: 20 } });
+      runHeadless(sim, 900);
+      return sim;
+    };
+    const a = run();
+    const b = run();
+    expect(stateHash(a)).toBe(stateHash(b));
+
+    // Replay: a fresh sim fed only the recorded commands (no AI calls).
+    const replay = new Simulation({ seed: 9 });
+    let i = 0;
+    while (replay.tick < a.tick) {
+      while (i < a.recorded.length && a.recorded[i]!.tick === replay.tick) replay.enqueue(a.recorded[i++]!.command);
+      replay.step();
+    }
+    expect(stateHash(replay)).toBe(stateHash(a));
+  });
+
+  it("stops for a person on the haul road and never hits them", () => {
+    const sim = new Simulation({ seed: 4 });
+    startMission(sim, "Haul 180 t of gravel from pile A to the crusher with 4 trucks");
+    runHeadless(sim, 400);
+    sim.enqueue({ type: "spawnPerson", cell: { x: 12, y: 20 } });
+    sim.enqueue({ type: "spawnPerson", cell: { x: 30, y: 21 } });
+    runUntilMissionDone(sim, 12000);
+    expect(sim.metrics.estops).toBeGreaterThan(0);
+    expect(sim.metrics.incidents).toBe(0);
+    expect(sim.mission!.doneTick).not.toBeNull();
+  });
+
+  it("detects debris on the ramp, requests clearing and recovers", () => {
+    const sim = new Simulation({ seed: 11 });
+    startMission(sim, "Haul 150 t of gravel from pile A to the crusher, then park.");
+    runHeadless(sim, 400);
+    sim.enqueue({ type: "placeDebris", cell: { x: 9, y: 16 } });
+    runUntilMissionDone(sim, 15000);
+    expect(sim.tasks.some((t) => t.spec.kind === "clear" && t.status === "done")).toBe(true);
+    expect(sim.decisionLog.some((d) => d.request.kind === "blocked_route" && d.result.choice === "request_clearing")).toBe(true);
+    expect(sim.mission!.doneTick).not.toBeNull();
+  });
+
+  it("reassigns work when a truck breaks down", () => {
+    const sim = new Simulation({ seed: 5 });
+    startMission(sim, "Haul 150 t of gravel from pile A to the crusher with 4 trucks");
+    runHeadless(sim, 300);
+    sim.enqueue({ type: "breakMachine", machineId: "T1" });
+    runUntilMissionDone(sim, 12000);
+    expect(sim.machine("T1")!.stats.trips).toBe(0);
+    expect(sim.metrics.tonnesDelivered).toBeCloseTo(150);
+  });
+
+  it("hands low-confidence decisions to the operator", () => {
+    const sim = new Simulation({ seed: 1 });
+    const m = sim.machines.find((x) => x.kind === "truck")!;
+    const req: DecisionRequest = {
+      id: "dec-x",
+      tick: 0,
+      machineId: m.id,
+      kind: "hazard_response",
+      question: "?",
+      options: ["wait", "reroute", "request_operator"],
+      context: { trackConfidence: 0.3 },
+      subject: null,
+      status: "pending",
+    };
+    sim.decisions.set(req.id, req);
+    m.pendingDecision = req.id;
+    const d = decideByRules(req);
+    expect(d.confidence).toBeLessThan(sim.operatorThreshold);
+    sim.enqueue({ type: "resolveDecision", result: { requestId: req.id, ...d, provider: "rules", latencyMs: 1 } });
+    sim.step();
+    expect(req.status).toBe("operator");
+    expect(sim.operatorRequests()).toHaveLength(1);
+    sim.enqueue({ type: "resolveDecision", result: { requestId: req.id, choice: "wait", confidence: 1, rationale: "", provider: "operator", latencyMs: 0 } });
+    sim.step();
+    expect(req.status).toBe("resolved");
+    expect(m.pendingDecision).toBeNull();
+  });
+});

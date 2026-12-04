@@ -22,8 +22,10 @@ export interface PileDef {
   cells: Cell[];
   /** Where a loader stands to scoop from the pile. */
   loaderSpot: Cell;
-  /** Where a truck parks to be loaded. Must be adjacent to loaderSpot. */
+  /** Where a truck parks to be loaded (primary). */
   truckSpot: Cell;
+  /** Other loading positions in reach of the loader (double-sided loading). */
+  altTruckSpots: Cell[];
 }
 
 export interface DumpDef {
@@ -140,6 +142,7 @@ export function buildQuarrySite(): SiteDef {
       cells: rectCells({ x0: 4, y0: 3, x1: 6, y1: 5 }),
       loaderSpot: { x: 5, y: 6 },
       truckSpot: { x: 5, y: 8 },
+      altTruckSpots: [{ x: 7, y: 7 }],
     },
     {
       id: "B",
@@ -149,6 +152,7 @@ export function buildQuarrySite(): SiteDef {
       cells: rectCells({ x0: 12, y0: 3, x1: 14, y1: 5 }),
       loaderSpot: { x: 13, y: 6 },
       truckSpot: { x: 13, y: 8 },
+      altTruckSpots: [{ x: 15, y: 7 }],
     },
     {
       id: "C",
@@ -158,6 +162,7 @@ export function buildQuarrySite(): SiteDef {
       cells: rectCells({ x0: 2, y0: 13, x1: 4, y1: 14 }),
       loaderSpot: { x: 5, y: 15 },
       truckSpot: { x: 4, y: 16 },
+      altTruckSpots: [{ x: 6, y: 16 }],
     },
   ];
   for (const p of piles) for (const c of p.cells) g.set(c.x, c.y, Terrain.Rock);
