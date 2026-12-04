@@ -119,6 +119,7 @@ export class Simulation {
   readonly events: SimEvent[] = [];
   readonly metrics: Metrics = { tonnesDelivered: 0, incidents: 0, estops: 0, decisions: 0, operatorCalls: 0, replans: 0, missionTicks: 0 };
   readonly recorded: TimedCommand[] = [];
+  private readonly routeStallCache = new Map<string, string | null>();
   /** User-placed debris: cell key -> original terrain (truth only, until perceived). */
   readonly placedDebris = new Map<number, Terrain>();
 
@@ -449,6 +450,17 @@ export class Simulation {
     const pile = this.pile(t.spec.from);
     const dump = this.dump(t.spec.to);
     if (!pile || !dump) return null;
+    // The answer only changes with the map, the no-go zones or the broken machines.
+    const key = `${t.spec.id}|${this.world.version}|${this.noGo.size}|${broken.map((m) => `${m.id}@${m.cell.x},${m.cell.y}`).join(";")}`;
+    const cached = this.routeStallCache.get(key);
+    if (cached !== undefined) return cached;
+    const reason = this.brokenBlockers(pile, dump, broken);
+    if (this.routeStallCache.size > 64) this.routeStallCache.clear();
+    this.routeStallCache.set(key, reason);
+    return reason;
+  }
+
+  private brokenBlockers(pile: PileState, dump: DumpState, broken: Machine[]): string | null {
     const brokenAt = new Map(broken.map((m) => [cellKey(m.cell.x, m.cell.y), m.id]));
     const blockers = new Set<string>();
     const check = (from: Cell, to: Cell) => {
@@ -463,8 +475,9 @@ export class Simulation {
       if (!blockers.size) for (const id of brokenAt.values()) blockers.add(id);
     };
     check(pile.def.truckSpot, dump.def.dumpSpot);
+    // Trucks start their trips from the depot side of the site.
     const truck = this.machines.find((m) => m.kind === "truck" && !m.broken);
-    if (truck && !blockers.size) check(truck.cell, pile.def.truckSpot);
+    if (truck && !blockers.size) check(truck.home, pile.def.truckSpot);
     if (!blockers.size) return null;
     const ids = [...blockers].sort();
     return `broken ${ids.join(" and ")} ${ids.length > 1 ? "block" : "blocks"} the only route. Repair or recover ${ids.length > 1 ? "them" : "it"}.`;
@@ -609,7 +622,7 @@ export class Simulation {
         );
       }
       if (!pick) continue;
-      pick.job = { type: "serve", pileId: pid, phase: "to_spot", timer: 0 };
+      pick.job = { type: "serve", pileId: pid, phase: "to_spot", timer: 0, spot: this.chooseLoaderSpot(pick, p) };
       p.servedBy = pick.id;
       pick.thought = `Assigned to load trucks at ${p.def.name}.`;
       this.log("auction", `${pick.id} assigned to load at ${p.def.name}.`, pick.id);
@@ -905,10 +918,37 @@ export class Simulation {
     return true;
   }
 
+  /**
+   * Where a loader works a pile from: its usual spot, or, if a broken machine sits there,
+   * the nearest free cell next to it or to the trucks' loading spot. Trucks are loaded from
+   * wherever the loader stands, so this only has to be off the trucks' spots.
+   */
+  private chooseLoaderSpot(m: Machine, pile: PileState): Cell {
+    const main = pile.def.loaderSpot;
+    const reserved = new Set([pile.def.truckSpot, ...pile.def.altTruckSpots].map((c) => cellKey(c.x, c.y)));
+    for (const d of this.dumps) reserved.add(cellKey(d.def.dumpSpot.x, d.def.dumpSpot.y));
+    const usable = (c: Cell) => {
+      if (!this.world.known.inBounds(c.x, c.y) || !this.world.believedPassable(c.x, c.y) || reserved.has(cellKey(c.x, c.y))) return false;
+      const owner = this.traffic.ownerOf(c.x, c.y);
+      return !owner || owner === m.id || !this.machine(owner)?.broken;
+    };
+    if (usable(main)) return main;
+    const around = (c: Cell) => NEIGHBORS8.map(([dx, dy]) => ({ x: c.x + dx, y: c.y + dy }));
+    return [...around(main), ...around(pile.def.truckSpot)].find(usable) ?? main;
+  }
+
   private runServe(m: Machine, job: Extract<Job, { type: "serve" }>): boolean {
     const pile = this.pile(job.pileId)!;
     if (job.phase === "to_spot") {
-      const r = this.drive(m, pile.def.loaderSpot);
+      const r = this.drive(m, job.spot);
+      if (r === "nopath" || (r === "waiting" && m.waitTicks > 0 && m.waitTicks % 50 === 0)) {
+        // Something (often a broken machine) holds the spot: pick another one.
+        const better = this.chooseLoaderSpot(m, pile);
+        if (better.x !== job.spot.x || better.y !== job.spot.y) {
+          job.spot = better;
+          m.thought = `Working ${pile.def.name} from another position.`;
+        }
+      }
       if (r === "arrived") {
         job.phase = "working";
         job.timer = 0;

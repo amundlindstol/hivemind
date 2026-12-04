@@ -208,3 +208,18 @@ describe("cancel and restart", () => {
     }
   });
 });
+
+describe("loader breakdown", () => {
+  it("another machine takes over the pile when the loader dies mid-load", () => {
+    // Regression: the stand-in loader drove to the dead loader's spot and queued behind it forever.
+    for (const alsoL2 of [false, true]) {
+      const sim = new Simulation({ seed: 1 });
+      startMission(sim, "Haul 240 t of gravel from pile A to the crusher with 4 trucks");
+      for (let i = 0; i < 3000 && sim.machine("L1")!.state !== "loading"; i++) sim.step();
+      sim.enqueue({ type: "breakMachine", machineId: "L1" });
+      if (alsoL2) sim.enqueue({ type: "breakMachine", machineId: "L2" });
+      runUntilMissionDone(sim, 12000);
+      expect(sim.metrics.tonnesDelivered).toBe(240);
+    }
+  }, 30_000);
+});

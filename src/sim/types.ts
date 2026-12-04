@@ -66,7 +66,7 @@ export type Job =
       arrivedTick?: number;
     }
   | { type: "dispose"; dumpId: string; phase: "to_dump" | "dumping"; timer: number }
-  | { type: "serve"; pileId: string; phase: "to_spot" | "working"; timer: number }
+  | { type: "serve"; pileId: string; phase: "to_spot" | "working"; timer: number; spot: Cell }
   | { type: "clear"; taskId: string; targetId: string; phase: "to_spot" | "digging"; progress: number }
   | { type: "survey"; taskId: string; waypoints: Vec2[]; index: number }
   | { type: "patrol"; waypoints: Vec2[]; index: number }
