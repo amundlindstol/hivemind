@@ -119,12 +119,13 @@ src/sim/         deterministic simulation (no DOM, runs in Node)
   pathfinding.ts   A* (octile, no corner cutting)
   productivity.ts  throughput, time shares, bottleneck verdict
   site.ts          the quarry layout
+  fingerprint.ts   state hash for determinism tests and replay checks
 src/ai/          planner schema, validator, offline parser, prompts, decision engines
-server/          API proxy (Claude, Jev), rate limiting
+server/          API proxy (Claude, Jev), rate limiting, static hosting
 src/render/      Three.js scene, procedural machine models, terrain
 src/ui/          console UI
 scripts/         headless runs, fuzzing, showcase debugging
-tests/           vitest: determinism, safety, recovery, planning, validation
+tests/           vitest: determinism, safety, recovery, planning, validation, server
 ```
 
 ```bash
