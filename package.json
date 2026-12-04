@@ -4,6 +4,9 @@
   "private": true,
   "description": "Autonomous quarry fleet demo: a two-speed AI brain (slow LLM mission planner + fast typed decisions) over a deterministic simulation.",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "concurrently -k -n web,api -c cyan,magenta \"vite\" \"tsx watch server/index.ts\"",
     "dev:web": "vite",

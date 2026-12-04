@@ -39,6 +39,8 @@ without calling any model again.
 
 ## Run it
 
+Needs Node 22 or newer.
+
 ```bash
 npm install
 npm run dev          # web on :5173, API on :8787
