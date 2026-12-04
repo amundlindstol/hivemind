@@ -394,7 +394,7 @@ export class App {
     this.el.sendBtn.textContent = "Planning…";
     try {
       const trace = await this.host.plan(prompt);
-      if (!trace.final) this.toast("The plan was rejected by the validator. See the planner trace.");
+      if (!trace.final) this.toast("Nothing was sent to the fleet. The planner trace says why.");
     } finally {
       this.planning = false;
       this.el.sendBtn.disabled = false;

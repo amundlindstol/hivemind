@@ -234,7 +234,9 @@ export class AiHost {
       const offline = planOffline(prompt, sim);
       const attempt: PlanAttempt = { source: "offline", plan: offline.plan, errors: [], warnings: [], usage: null, httpError: null };
       trace.attempts.push(attempt);
-      const checked = this.check(offline.plan, sim);
+      const checked = offline.plan.tasks.length
+        ? this.check(offline.plan, sim)
+        : { plan: null, errors: [offline.plan.notes], warnings: [] };
       attempt.errors = checked.errors;
       attempt.warnings = checked.warnings;
       if (checked.plan) {

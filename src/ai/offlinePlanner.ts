@@ -126,6 +126,7 @@ export function planOffline(prompt: string, sim: Simulation): OfflinePlanResult 
         tonnes = Math.round(tonnes);
         committed.set(pileId, (committed.get(pileId) ?? 0) + tonnes);
         const to = destinationIn(clause, pile.def.material, sim);
+        if (/\bcrusher\b/.test(clause) && to !== "crusher") notes.push(`The crusher doesn't take ${pile.def.material}; sending it to the spoil dump instead.`);
         const priority = /\b(urgent|asap|immediately|rush|priority|first)\b/.test(clause) ? 5 : 3;
         const maxTrucks = trucksIn(clause) ?? Math.min(3, sim.machines.filter((m) => m.kind === "truck" && !m.broken).length || 1);
         before.push({
@@ -143,7 +144,7 @@ export function planOffline(prompt: string, sim: Simulation): OfflinePlanResult 
     }
 
     // Parking.
-    if (/\b(park|go home|return to (the )?depot|end of (the )?shift|stand down|call it a day|shut down)\b/.test(clause)) {
+    if (/\b(park|go home|return to (the )?depot|end of (the )?shift|stand down|call it a day|shut down|stop (everything|all|work)|halt)\b/.test(clause)) {
       const all = [...tasks, ...before].map((t) => t.id);
       before.push({ id: "park", kind: "park", dependsOn: all });
       understood.push("park when done");
@@ -171,9 +172,10 @@ export function planOffline(prompt: string, sim: Simulation): OfflinePlanResult 
   }
 
   if (tasks.length === 0) {
-    notes.push("I couldn't find a task in that request; defaulting to a short gravel run to the crusher.");
-    const pile = sim.pile("A");
-    tasks.push({ id: "haul-a", kind: "haul", from: "A", to: "crusher", tonnes: Math.min(90, Math.round(pile?.tonnes ?? 90)), priority: 3, maxTrucks: 2, dependsOn: [] });
+    // Never invent work: an unrecognised request starts nothing.
+    notes.push(
+      "The offline parser didn't recognise a task. It understands hauling (\"haul 120 t of gravel from pile A to the crusher\"), clearing (\"clear the rockfall\"), surveys (\"survey the pit\"), parking, no-go zones (\"avoid the main road\") and \"then\" for ordering. Add an API key for free-form requests.",
+    );
   }
 
   const summary = summarise(tasks, noGoZones);
