@@ -31,8 +31,8 @@ function mapError(e: unknown): never {
   if (e instanceof Anthropic.RateLimitError) throw new UpstreamError("Claude is rate limited; try again shortly.", 429);
   if (e instanceof Anthropic.AuthenticationError) throw new UpstreamError("The server's Anthropic API key is invalid.", 502);
   if (e instanceof Anthropic.BadRequestError) throw new UpstreamError(`Claude rejected the request: ${e.message}`, 502);
-  if (e instanceof Anthropic.APIError) throw new UpstreamError(`Claude API error ${e.status ?? ""}: ${e.message}`, 502);
   if (e instanceof Anthropic.APIConnectionError) throw new UpstreamError("Could not reach the Claude API.", 504);
+  if (e instanceof Anthropic.APIError) throw new UpstreamError(`Claude API error ${e.status ?? ""}: ${e.message}`, 502);
   throw e;
 }
 
@@ -70,7 +70,7 @@ export async function decideWithClaude(req: DecideRequest): Promise<{ choice: st
   try {
     const res = await getClient().messages.parse({
       model: config.decisionModel,
-      max_tokens: 1000,
+      max_tokens: 2000, // Haiku 5.5 thinks adaptively by default; leave room
       system: DECISION_SYSTEM_PROMPT,
       messages: [
         {
