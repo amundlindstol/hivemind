@@ -457,6 +457,7 @@ export class App {
     this.host.replaying = false;
     this.sim = new Simulation({ seed });
     this.firstDelivery.clear();
+    this.operatorShown.clear();
     this.host.attach(this.sim);
     this.host.traces.length = 0;
     this.host.decisions.length = 0;
@@ -735,8 +736,18 @@ export class App {
     renderIf(this.el.hud, key, () => metrics.map(([label, value, cls]) => h(`div.metric${cls ? `.${cls}` : ""}`, h("b", value), h("span", label))));
   }
 
+  private operatorShown = new Set<string>();
+
   private refreshOperator(): void {
     const reqs = this.sim.operatorRequests();
+    // A card that vanishes without an answer was withdrawn by its machine: say why.
+    const now = new Set(reqs.map((r) => r.id));
+    for (const id of this.operatorShown) {
+      if (now.has(id)) continue;
+      const ev = this.sim.events.slice(-60).find((e) => e.kind === "decision" && e.text.includes(`withdraws ${id}`));
+      if (ev) this.toast(`${ev.machineId ?? "A machine"} withdrew its question: what it asked about is no longer seen.`);
+    }
+    this.operatorShown = now;
     const key = reqs.map((r) => r.id).join(",");
     renderIf(this.el.operator, key, () => reqs.slice(0, 3).map((r) => this.renderOperatorCard(r)));
   }
