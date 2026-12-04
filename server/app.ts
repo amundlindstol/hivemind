@@ -99,13 +99,14 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
   send(res, 404, { error: "Not found" });
 }
 
-function serveStatic(req: IncomingMessage, res: ServerResponse, path: string): void {
+function serveStatic(req: IncomingMessage, res: ServerResponse, rawPath: string): void {
+  const path = decodeURIComponent(rawPath); // throws URIError on malformed escapes -> 400
   if (!existsSync(DIST)) {
     res.writeHead(404, { "content-type": "text/plain" });
     res.end("Front-end not built. Run `npm run build`, or use `npm run dev` for development.");
     return;
   }
-  let file = normalize(join(DIST, decodeURIComponent(path)));
+  let file = normalize(join(DIST, path));
   if (file !== DIST && !file.startsWith(DIST + sep)) {
     res.writeHead(403);
     res.end();
