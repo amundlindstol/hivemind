@@ -31,7 +31,7 @@ const COLORS: Record<Terrain, number> = {
   [Terrain.Ground]: 0x8c7d60,
   [Terrain.Road]: 0x5b5853,
   [Terrain.Rock]: 0x726a61,
-  [Terrain.Water]: 0x2d5d78,
+  [Terrain.Water]: 0x29495a,
   [Terrain.Building]: 0x8c7d60,
   [Terrain.PitFloor]: 0xa08d6b,
 };

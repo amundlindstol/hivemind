@@ -63,6 +63,35 @@ describe("simulation", () => {
     expect(sim.mission!.doneTick).not.toBeNull();
   });
 
+  it("untangles the one-lane ramp when the only routes are blocked and the excavator is down", () => {
+    const sim = new Simulation({ seed: 7 });
+    startMission(sim, "Haul 240 t of gravel from pile A to the crusher with 4 trucks, then park.");
+    runHeadless(sim, 230);
+    sim.enqueue({ type: "breakMachine", machineId: "X1" });
+    for (const [x, y] of [
+      [30, 8],
+      [30, 9],
+      [9, 14],
+    ] as const)
+      sim.enqueue({ type: "placeDebris", cell: { x, y } });
+    runHeadless(sim, 1500, { operatorDelayTicks: 100 });
+    expect(sim.metrics.tonnesDelivered).toBe(0);
+    sim.enqueue({ type: "repairMachine", machineId: "X1" });
+    const used = runUntilMissionDone(sim, 8000, { operatorDelayTicks: 100 });
+    expect(used).toBeLessThan(8000);
+    expect(sim.metrics.tonnesDelivered).toBe(240);
+    expect(sim.metrics.incidents).toBe(0);
+  });
+
+  it("people leave the work area after a while", () => {
+    const sim = new Simulation({ seed: 3 });
+    sim.enqueue({ type: "spawnPerson", cell: { x: 20, y: 20 } });
+    runHeadless(sim, 50);
+    expect(sim.people.length).toBe(1);
+    runHeadless(sim, 1200);
+    expect(sim.people.length).toBe(0);
+  });
+
   it("reassigns work when a truck breaks down", () => {
     const sim = new Simulation({ seed: 5 });
     startMission(sim, "Haul 150 t of gravel from pile A to the crusher with 4 trucks");

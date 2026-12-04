@@ -90,6 +90,8 @@ export interface Machine {
   goal: Cell | null;
   /** Temporary pull-aside target used to break deadlocks. */
   yieldTarget: Cell | null;
+  /** Temporarily parked out of the way (e.g. backed out of a one-lane ramp) until `until`. */
+  hold: { cell: Cell; until: number; why: string } | null;
   state: MachineState;
   job: Job | null;
   load: Load | null;

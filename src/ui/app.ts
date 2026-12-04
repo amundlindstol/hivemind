@@ -319,8 +319,11 @@ export class App {
   }
 
   select(id: string | null): void {
+    const changed = this.view.selected !== id;
     this.view.selected = id;
     this.view.follow = !!id;
+    if (changed && id) this.view.zoomTo(22);
+    else if (changed && !id) this.view.zoomTo(46);
     this.refreshFleet(true);
   }
 

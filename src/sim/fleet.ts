@@ -41,6 +41,7 @@ export function createMachine(entry: FleetEntry, home: Cell): Machine {
     pathIndex: 0,
     goal: null,
     yieldTarget: null,
+    hold: null,
     state: "parked",
     job: null,
     load: null,

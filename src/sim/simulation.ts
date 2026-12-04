@@ -19,6 +19,7 @@ import {
   Terrain,
   type Vec2,
   cellCenter,
+  NEIGHBORS8,
   cellKey,
   lineCells,
   wrapAngle,
@@ -128,6 +129,10 @@ export class Simulation {
   private nextDebrisTarget = 1;
   private readonly dismissed = new Set<string>();
   private readonly incidentCooldown = new Map<string, number>();
+  /** Cells just outside one-lane corridors: waiting there blocks the exit. */
+  private readonly corridorMouths = new Set<number>();
+  /** True while driving to a hold cell, so a missing route there raises no decision. */
+  private holding = false;
   private readonly pathCostCache = new Map<string, number>();
   private pathCostVersion = "";
   private slowUntil = new Map<string, number>();
@@ -142,6 +147,14 @@ export class Simulation {
     this.truth = this.site.grid.clone();
     this.world = new WorldModel(this.truth, opts.perception ?? DEFAULT_PERCEPTION);
     this.traffic = new TrafficController(this.site.corridors);
+    for (const c of this.site.corridors) {
+      const inside = new Set(c.cells.map((x) => cellKey(x.x, x.y)));
+      for (const cell of c.cells)
+        for (const [dx, dy] of NEIGHBORS8) {
+          const k = cellKey(cell.x + dx, cell.y + dy);
+          if (!inside.has(k) && this.truth.passable(cell.x + dx, cell.y + dy)) this.corridorMouths.add(k);
+        }
+    }
     this.piles = this.site.piles.map((def) => ({ def, tonnes: def.tonnes, initialTonnes: def.tonnes, servedBy: null }));
     this.dumps = this.site.dumps.map((def) => ({ def, received: { gravel: 0, sand: 0, rock: 0 } }));
     this.clearTargets = this.site.clearTargets.map((def) => ({ def, cleared: false, dynamic: false }));
@@ -1042,9 +1055,10 @@ export class Simulation {
       m.berth.clear();
       res = findPath(this.world.known, m.cell, goal, { isBlocked: this.pathBlocked(m, goal), extraCost });
     }
+    // Waiting time survives a replan toward the same goal (map updates must not reset patience).
+    if (!m.goal || m.goal.x !== goal.x || m.goal.y !== goal.y) m.waitTicks = 0;
     m.goal = { ...goal };
     m.mapVersion = this.world.version;
-    m.waitTicks = 0;
     if (!res) {
       m.path = [];
       m.pathIndex = 0;
@@ -1075,6 +1089,24 @@ export class Simulation {
       }
       return "moving";
     }
+    if (m.hold && !this.holding) {
+      const hold = m.hold;
+      if (this.tick >= hold.until) {
+        m.hold = null;
+        m.path = [];
+      } else {
+        m.thought = hold.why;
+        this.holding = true;
+        const r = this.drive(m, hold.cell);
+        this.holding = false;
+        if (r === "nopath") m.hold = null;
+        if (r === "arrived" || r === "nopath") {
+          m.state = "queued";
+          return "waiting";
+        }
+        return r;
+      }
+    }
     const atGoal = m.cell.x === goal.x && m.cell.y === goal.y;
     const center = cellCenter(m.cell);
     if (atGoal && Math.hypot(m.pos.x - center.x, m.pos.y - center.y) < 0.02) {
@@ -1095,6 +1127,11 @@ export class Simulation {
       }
       if (!this.plan(m, goal)) {
         m.replanCooldown = 20;
+        if (this.holding) return "nopath";
+        // Don't sit in (or at the mouth of) a one-lane corridor with nowhere to go.
+        if (!m.hold && this.blocksCorridor(m)) {
+          this.vacate(m, new Set(), "No route from here: backing out of the one-lane ramp so others can use it.", 400);
+        }
         this.onNoPath(m, goal);
         m.state = "queued";
         return "nopath";
@@ -1126,7 +1163,21 @@ export class Simulation {
         this.brake(m);
         m.state = "queued";
         const blocker = this.traffic.ownerOf(next.x, next.y);
-        if (!corridorOk && physicallyFree && free) m.thought = "Holding at the one-lane ramp for oncoming traffic.";
+        if (!corridorOk && physicallyFree && free) {
+          m.thought = "Holding at the one-lane ramp for oncoming traffic.";
+          const corridor = this.traffic.corridorOf(next);
+          const stuck =
+            corridor &&
+            corridor.occupants.size > 0 &&
+            [...corridor.occupants].every((id) => {
+              const o = this.machine(id);
+              return !o || o.broken || o.hold !== null || o.path.length === 0;
+            });
+          if (stuck && m.waitTicks > 120 && !m.hold && this.corridorMouths.has(cellKey(m.cell.x, m.cell.y))) {
+            const keep = new Set<number>([...this.corridorMouths]);
+            this.vacate(m, keep, "Backing off the ramp mouth so the machines inside can get out.", 200);
+          }
+        }
         else if (blocker) m.thought = `Waiting for ${blocker} to clear the way.`;
         else if (!physicallyFree) m.thought = "Something is in my way; checking sensors.";
         this.resolveWait(m, goal, next, blocker);
@@ -1209,6 +1260,12 @@ export class Simulation {
     }
     if (blocker) {
       const b = this.machine(blocker)!;
+      if (!b.broken && !b.spec.flies && b.path.length === 0 && !b.hold && !b.yieldTarget && b.speed < 0.01 && !b.job?.type.match(/^(serve)$/) && b.state !== "loading" && m.waitTicks > patience) {
+        // The blocker has nowhere to go: ask it to make room off my route.
+        const keep = new Set<number>([cellKey(m.cell.x, m.cell.y)]);
+        for (let i = m.pathIndex; i < Math.min(m.path.length, m.pathIndex + 14); i++) keep.add(cellKey(m.path[i]!.x, m.path[i]!.y));
+        if (this.vacate(b, keep, `Making room for ${m.id}.`, 300)) return;
+      }
       const bNext = b.path[b.pathIndex + 1];
       const headOn = bNext && bNext.x === m.cell.x && bNext.y === m.cell.y;
       const stationary = b.speed < 0.01 && (b.broken || b.state === "loading" || b.state === "waiting_load" || b.state === "digging" || b.state === "parked" || b.state === "idle");
@@ -1224,6 +1281,18 @@ export class Simulation {
           if (headOn && this.pullAside(m, b)) {
             m.thought = `Head-on with ${blocker} and no way around: pulling aside to let it pass.`;
             this.log("traffic", m.thought, m.id);
+          } else if (headOn && this.traffic.corridorOf(m.cell)) {
+            // Head-on inside a one-lane corridor: whoever can back out does; ties go by fleet order.
+            const keepFor = (o: Machine) => {
+              const keep = new Set<number>([cellKey(o.cell.x, o.cell.y)]);
+              for (let i = o.pathIndex; i < Math.min(o.path.length, o.pathIndex + 14); i++) keep.add(cellKey(o.path[i]!.x, o.path[i]!.y));
+              return keep;
+            };
+            const iCan = this.vacate(m, keepFor(b), "", 0, true);
+            const theyCan = this.vacate(b, keepFor(m), "", 0, true);
+            if (iCan && (!theyCan || this.machines.indexOf(m) > this.machines.indexOf(b))) {
+              this.vacate(m, keepFor(b), `Head-on with ${blocker} on the one-lane ramp: backing out to let it through.`, 250);
+            }
           }
         }
       } else if (m.waitTicks > 200 && m.replanCooldown === 0) {
@@ -1269,6 +1338,53 @@ export class Simulation {
     m.yieldTarget = best;
     m.path = [];
     return true;
+  }
+
+  private blocksCorridor(m: Machine): boolean {
+    return !m.spec.flies && (!!this.traffic.corridorOf(m.cell) || this.corridorMouths.has(cellKey(m.cell.x, m.cell.y)));
+  }
+
+  /**
+   * Send `m` to the nearest free cell that is outside corridors and their
+   * mouths, off any working spot, and not in `keepClear`. Breadth-first over
+   * the fleet's map; returns false if there is nowhere to go.
+   */
+  private vacate(m: Machine, keepClear: Set<number>, why: string, ticks: number, dryRun = false): boolean {
+    if (m.spec.flies || m.broken) return false;
+    const spots = new Set<number>();
+    for (const p of this.piles) for (const c of [p.def.loaderSpot, p.def.truckSpot, ...p.def.altTruckSpots]) spots.add(cellKey(c.x, c.y));
+    for (const d of this.dumps) spots.add(cellKey(d.def.dumpSpot.x, d.def.dumpSpot.y));
+    for (const t of this.clearTargets) if (!t.cleared) spots.add(cellKey(t.def.workSpot.x, t.def.workSpot.y));
+    const startKey = cellKey(m.cell.x, m.cell.y);
+    const seen = new Set<number>([startKey]);
+    let frontier: Cell[] = [m.cell];
+    for (let depth = 0; depth < 25 && frontier.length; depth++) {
+      const nextFrontier: Cell[] = [];
+      for (const c of frontier)
+        for (const [dx, dy] of NEIGHBORS8) {
+          const x = c.x + dx;
+          const y = c.y + dy;
+          const k = cellKey(x, y);
+          if (seen.has(k)) continue;
+          seen.add(k);
+          if (!this.world.believedPassable(x, y) || !this.truth.passable(x, y) || this.noGo.has(k)) continue;
+          if (dx !== 0 && dy !== 0 && (!this.truth.passable(c.x + dx, c.y) || !this.truth.passable(c.x, c.y + dy))) continue;
+          if (!this.traffic.isFreeFor(m.id, x, y)) continue;
+          const cell = { x, y };
+          if (!keepClear.has(k) && !spots.has(k) && !this.traffic.corridorOf(cell) && !this.corridorMouths.has(k)) {
+            if (dryRun) return true;
+            m.hold = { cell, until: this.tick + ticks, why };
+            m.path = [];
+            m.waitTicks = 0;
+            m.thought = why;
+            this.log("traffic", `${m.id}: ${why}`, m.id);
+            return true;
+          }
+          nextFrontier.push(cell);
+        }
+      frontier = nextFrontier;
+    }
+    return false;
   }
 
   // ----------------------------------------------------------------- safety
@@ -1431,6 +1547,10 @@ export class Simulation {
       return;
     }
     const debris = this.debrisOnIdealPath(m, goal);
+    if (debris && this.clearingPlannedFor(debris)) {
+      m.thought = "No route until the debris is cleared; clearing is under way.";
+      return;
+    }
     this.newDecision(
       m,
       "blocked_route",

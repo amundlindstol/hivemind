@@ -6,7 +6,7 @@
 import { type Cell, cellKey } from "./grid";
 import type { CorridorDef } from "./site";
 
-interface CorridorState {
+export interface CorridorState {
   def: CorridorDef;
   index: Map<number, number>;
   /** +1 = entering at low index heading to high, -1 = opposite, 0 = free. */

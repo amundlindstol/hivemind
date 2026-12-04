@@ -71,6 +71,7 @@ export class SceneView {
   layers: Layers = { paths: true, sensors: false, freshness: false, tracks: true, reservations: false, labels: true };
   selected: string | null = null;
   follow = false;
+  private zoomTarget: number | null = null;
 
   private sim: Simulation;
   private terrain!: TerrainView;
@@ -114,6 +115,7 @@ export class SceneView {
     this.controls.maxPolarAngle = 1.32;
     this.controls.minDistance = 6;
     this.controls.maxDistance = 90;
+    this.controls.addEventListener("start", () => (this.zoomTarget = null));
     this.controls.update();
 
     const hemi = new THREE.HemisphereLight(0xcfe3ff, 0x4a3f30, 1.1);
@@ -172,7 +174,7 @@ export class SceneView {
     // Water surface.
     const water = new THREE.Mesh(
       new THREE.PlaneGeometry(10, 6),
-      new THREE.MeshStandardMaterial({ color: 0x3f8fb5, transparent: true, opacity: 0.75, roughness: 0.1, metalness: 0.2 }),
+      new THREE.MeshStandardMaterial({ color: 0x2f5566, transparent: true, opacity: 0.88, roughness: 0.25, metalness: 0.1 }),
     );
     water.rotation.x = -Math.PI / 2;
     water.position.set(26.5, -0.25, 14);
@@ -319,11 +321,18 @@ export class SceneView {
     this.updatePeople(dtSeconds);
     this.updateOverlays();
 
+    if (this.zoomTarget !== null) {
+      const offset = this.camera.position.clone().sub(this.controls.target);
+      const len = offset.length();
+      const next = len + (this.zoomTarget - len) * (1 - Math.exp(-dtSeconds * 4));
+      this.camera.position.copy(this.controls.target).add(offset.setLength(next));
+      if (Math.abs(next - this.zoomTarget) < 0.3) this.zoomTarget = null;
+    }
     if (this.follow && this.selected) {
       const v = this.machineViews.get(this.selected);
       if (v) {
         const p = v.model.root.position;
-        const delta = new THREE.Vector3(p.x, 0, p.z).sub(this.controls.target).multiplyScalar(0.08);
+        const delta = new THREE.Vector3(p.x, 0, p.z).sub(this.controls.target).multiplyScalar(1 - Math.exp(-dtSeconds * 5));
         this.controls.target.add(delta);
         this.camera.position.add(delta);
       }
@@ -555,6 +564,11 @@ export class SceneView {
   private topAt(c: Cell): number {
     const t = this.sim.truth.get(c.x, c.y);
     return t === 2 && !this.terrain.rubble.has(cellKey(c.x, c.y)) ? 1 : 0;
+  }
+
+  /** Ease the camera distance toward `distance` (cancelled by the user zooming). */
+  zoomTo(distance: number): void {
+    this.zoomTarget = distance;
   }
 
   focusOn(machineId: string): void {
