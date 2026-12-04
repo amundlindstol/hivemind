@@ -69,6 +69,8 @@ Node process.
 - **Rockfall tool:** block the north road. The first truck to see it asks whether to
   reroute or request clearing; the excavator gets a new task.
 - **Breakdown tool:** break a truck mid-trip; its work goes back to the auction.
+  Break the excavator during a clear task and the task says it's stalled until you
+  repair it.
 - **Layers:** sensors, fleet beliefs, map freshness, cell reservations.
 - **Decisions tab:** every decision with engine, latency, cost, and the rule engine's
   shadow answer for comparison.
