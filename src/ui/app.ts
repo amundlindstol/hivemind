@@ -458,6 +458,7 @@ export class App {
     this.sim = new Simulation({ seed });
     this.firstDelivery.clear();
     this.operatorShown.clear();
+    this.stalledShown.clear();
     this.host.attach(this.sim);
     this.host.traces.length = 0;
     this.host.decisions.length = 0;
@@ -646,8 +647,18 @@ export class App {
 
   private readonly firstDelivery = new Map<string, { tick: number; tonnes: number }>();
 
+  private stalledShown = new Set<string>();
+
   private refreshTasks(): void {
     const sim = this.sim;
+    // Stalls need a human: surface each one once, not just as a task note.
+    for (const t of sim.tasks) {
+      const k = `${sim.mission?.id}:${t.spec.id}:${t.note}`;
+      if (t.note.startsWith("stalled") && !this.stalledShown.has(k)) {
+        this.stalledShown.add(k);
+        this.toast(`${t.spec.id} is ${t.note}`);
+      }
+    }
     const m = sim.mission;
     this.el.missionTitle.textContent = m ? `${m.id} · ${m.plan.summary}${m.doneTick !== null ? ` · finished at ${fmtTime(m.doneTick)}` : ""}` : "";
     // Rough ETA: the delivery rate measured from the first delivery on (the first trip carries the start-up lag),
