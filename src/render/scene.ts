@@ -99,7 +99,10 @@ export class SceneView {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
-    container.appendChild(this.renderer.domElement);
+    const canvas = this.renderer.domElement;
+    canvas.setAttribute("role", "img");
+    canvas.setAttribute("aria-label", "3D view of the quarry and the fleet. The fleet and task panels list the same information as text.");
+    container.appendChild(canvas);
 
     this.labels = new CSS2DRenderer();
     this.labels.domElement.className = "label-layer";

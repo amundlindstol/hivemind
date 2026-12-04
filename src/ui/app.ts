@@ -73,7 +73,7 @@ export class App {
     speedSeg: h("div.seg"),
     plannerSeg: h("div.seg"),
     engineSeg: h("div.seg"),
-    prompt: h("textarea.prompt", { placeholder: "Tell the site what to do…", maxlength: 600 }) as HTMLTextAreaElement,
+    prompt: h("textarea.prompt", { placeholder: "Tell the site what to do…", maxlength: 600, "aria-label": "Mission for the fleet" }) as HTMLTextAreaElement,
     sendBtn: h("button.btn.primary", "Plan & run") as HTMLButtonElement,
     plannerNote: h("div.small.muted"),
     trace: h("div"),
