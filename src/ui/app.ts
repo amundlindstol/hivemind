@@ -248,7 +248,12 @@ export class App {
     const close = () => {
       localStorage.setItem("hivemind.introSeen", "1");
       intro.remove();
+      window.removeEventListener("keydown", onKey);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("keydown", onKey);
     const intro = h(
       "div.intro",
       h(
