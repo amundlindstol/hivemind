@@ -149,6 +149,22 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
   free one), at 95 °C it is pulled off work with a predicted time to failure, and the
   workshop fixes it. Left alone it fails at 110 °C, as a remote-driven machine will
   if you ignore the warning in the driving bar.
+- **Drawing on the map.** Everything the operator changes is a recorded command, so
+  a drawing replays, rewinds and shares like the rest of a run.
+  - **🚧 No-go:** drag a rectangle. Routes plan around it; a machine inside drives
+    out of it. A machine boxed in by one (driven into a pocket, or drawn around)
+    crosses it by the shortest way rather than wait for good.
+  - **🐢 Slow:** drag a rectangle: a speed limit (half speed) inside it. It caps the
+    speed; it doesn't stack with the weather's slowdown.
+  - **🛣 Road:** paint a road. Open ground and pit floor are graded at once (roads
+    are cheaper to drive, so routes move onto it); rock becomes a dig job for the
+    excavator, up to 8 cells at a time, and road once dug out.
+  - **Drag a machine** (on the map, by its label, or its card in the fleet panel) to
+    a spot: it drives or flies there and stays, out of the auction, until released
+    (the card's Release button, or ✖ on its cyan pin). A task left without a truck
+    or loader because of it says so: "waiting: held by the operator: L1, L2, X1".
+  - **✖ Erase:** click a zone to remove it, or a pin to release its machine.
+  Not in the challenge (the layout and fleet are fixed there) or in replays.
 - **💥 Blast:** click the ground to declare a blast. A 15 m exclusion zone goes up:
   nobody plans into it, machines inside drop work that keeps them there and drive
   out, people are walked out, and work behind the barrier waits (off the one-lane

@@ -132,6 +132,14 @@ confirms the replay reproduced the original state exactly.
   it hands the pile to L2 and drives to the workshop; the event log has the
   predicted time to failure. Meanwhile T3 (30% fuel at the start) skips a trip to
   refuel.
+- **🚧 No-go** across the main road during a haul: drag a rectangle over both lanes.
+  Trucks already past it carry on; the rest replan up the north road. ✖ Erase it
+  and they come back. Then **🛣 Road**: paint a short cut across open ground; the
+  event log says it was graded, and paths move onto it.
+- **Drag L1 by its label** to an empty corner during a haul: it drives there and
+  parks with a cyan pin, and L2 takes over loading at pile A. Drag L2 and X1 away
+  too and the task card says "waiting: held by the operator: L1, L2, X1". Release
+  them from their cards.
 - **💥 Blast** next to pile A during a haul: the loader and trucks pull out, the
   banner counts down and lists who is still inside, then the shot, the dust, the
   all-clear, and the haul resumes on a bigger pile. Drop a 👷 into the zone during the

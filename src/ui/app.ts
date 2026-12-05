@@ -38,7 +38,33 @@ import { clear, fmtTime, h, renderIf } from "./dom";
 import { runForecasts } from "./forecastPool";
 import { Timeline } from "./timeline";
 
-type Tool = "select" | "person" | "debris" | "break" | "radio" | "sensor" | "blast";
+type Tool = "select" | "person" | "debris" | "break" | "radio" | "sensor" | "blast" | "nogo" | "slow" | "road" | "erase";
+/** Tools that draw on the map with a drag (instead of being dragged onto it). */
+type DrawTool = "nogo" | "slow" | "road" | "erase";
+const DRAW_TOOLS: readonly Tool[] = ["nogo", "slow", "road", "erase"];
+const isDrawTool = (t: Tool): t is DrawTool => DRAW_TOOLS.includes(t);
+const DRAW_COLOR: Record<DrawTool, number> = { nogo: 0xff4d4f, slow: 0xffb020, road: 0xd9d2c3, erase: 0xffffff };
+
+/** Cells on a 4-connected line from a to b (a road stroke must not skip diagonally). */
+function lineCells(a: Cell, b: Cell): Cell[] {
+  const out: Cell[] = [];
+  let { x, y } = a;
+  out.push({ x, y });
+  while (x !== b.x || y !== b.y) {
+    const dx = b.x - x;
+    const dy = b.y - y;
+    if (Math.abs(dx) >= Math.abs(dy)) x += Math.sign(dx);
+    else y += Math.sign(dy);
+    out.push({ x, y });
+  }
+  return out;
+}
+
+function rectCells(a: Cell, b: Cell): Cell[] {
+  const out: Cell[] = [];
+  for (let y = Math.min(a.y, b.y); y <= Math.max(a.y, b.y); y++) for (let x = Math.min(a.x, b.x); x <= Math.max(a.x, b.x); x++) out.push({ x, y });
+  return out;
+}
 type Tab = "events" | "ask" | "blackbox" | "decisions" | "productivity" | "business" | "about";
 
 /** Event log filters: which event kinds each one shows (null = everything). */
@@ -69,13 +95,17 @@ const PRESETS: Record<SiteId, string[]> = {
 };
 
 const TOOL_HINTS: Record<Tool, string> = {
-  select: "Click a machine to inspect it. Drag to orbit, right-drag to pan, scroll to zoom. Sabotage: drag 👷 🪨 🔧 📡 👁 onto the map.",
+  select: "Click a machine to inspect it; drag it (or its card) to a spot to send it there. Drag empty ground to orbit, right-drag to pan, scroll to zoom. Drag 👷 🪨 🔧 📡 👁 onto the map.",
   person: "Click the ground (or drag 👷 onto the map) to put a worker on site. The fleet only knows once a sensor sees them.",
   debris: "Click a road (or drag 🪨 onto it) to drop a rock. Machines must detect it before they can plan around it.",
   break: "Click a machine (or drag 🔧 onto it) to break it down. Again to repair.",
   radio: "Click a machine (or drag 📡 onto it) to cut its radio link for 30 s. It stops in place; its job goes back to the auction.",
   sensor: "Click a machine (or drag 👁 onto it) to fail a sensor: first the lidar, then the camera, then fixed. It drives cautiously to the workshop; the drone flies ahead of it.",
   blast: "Click the ground (or drag 💥 onto it) to declare a blast: a 15 m exclusion zone is cleared and the shot fires after 30 s once nothing is inside.",
+  nogo: "Drag a rectangle on the map: a no-go zone. Routes plan around it; machines inside drive out. ✖ Erase removes it.",
+  slow: "Drag a rectangle on the map: a speed limit (half speed) for every machine inside it.",
+  road: "Paint a road with the mouse. Open ground is graded at once; through rock it becomes a dig job for the excavator.",
+  erase: "Click a zone you drew to remove it, or a machine's cyan pin to release it back to the fleet.",
 };
 
 const STATE_LABEL: Record<string, string> = {
@@ -364,13 +394,21 @@ export class App {
       ["radio", "📡 Radio loss"],
       ["sensor", "👁 Sensor"],
       ["blast", "💥 Blast"],
+      ["nogo", "🚧 No-go"],
+      ["slow", "🐢 Slow"],
+      ["road", "🛣 Road"],
+      ["erase", "✖ Erase"],
     ];
     for (const [t, label] of tools) {
-      const b = h("button", { on: { click: () => this.setTool(t) } }, label);
+      // Icon-only buttons keep the toolbar on two rows; the name is in the tooltip and the hint line.
+      const b = h("button", { on: { click: () => this.setTool(t) } }, t === "select" ? label : label.split(" ")[0]!);
       b.dataset.tool = t;
-      if (t !== "select") {
+      if (t !== "select") b.classList.add("icon");
+      if (t === "nogo") el.toolBtns.append(h("span.sep"));
+      if (isDrawTool(t)) b.title = `${label.split(" ").slice(1).join(" ")}: ${TOOL_HINTS[t]}`;
+      if (t !== "select" && !isDrawTool(t)) {
         b.draggable = true;
-        b.title = "Click, then click the map, or drag it onto the map";
+        b.title = `${label.split(" ").slice(1).join(" ")}: click, then click the map, or drag it onto the map`;
         b.addEventListener("dragstart", (ev) => {
           const e = ev as DragEvent;
           this.dragging = t;
@@ -395,6 +433,7 @@ export class App {
     el.evBtn.addEventListener("click", () => this.toggleElectric());
     el.waterBtn.addEventListener("click", () => this.toggleWater());
     el.toolBtns.append(
+      h("span.sep"),
       h("button", { title: "Everyone leaves the site", on: { click: () => this.sim.enqueue({ type: "removePeople" }) } }, "Clear people"),
       el.dustBtn,
       el.rainBtn,
@@ -801,22 +840,101 @@ export class App {
   private bindViewport(): void {
     const canvas = this.view.renderer.domElement;
     let down: { x: number; y: number } | null = null;
-    canvas.addEventListener("pointerdown", (e) => (down = { x: e.clientX, y: e.clientY }));
+    // A drawing stroke (zone or road), or a machine being dragged to a new spot.
+    let stroke: { tool: DrawTool; start: Cell; cells: Cell[] } | null = null;
+    let moving: { id: string; cell: Cell | null } | null = null;
+    const endGesture = () => {
+      stroke = null;
+      moving = null;
+      this.view.preview = null;
+      this.view.controls.enabled = true;
+      this.view.hover(null);
+    };
+    const startMove = (id: string, _e: PointerEvent): boolean => {
+      const m = this.sim.machine(id);
+      if (this.tool !== "select" || this.challenge || this.replay || !m || m.kind === "water" || m.broken || m.manual) return false;
+      moving = { id, cell: null };
+      this.view.controls.enabled = false;
+      return true;
+    };
+    // Grabbing a machine by its label: route the rest of the gesture to the canvas.
+    this.view.onLabelDown = (id, e) => {
+      if (e.button !== 0) return false;
+      down = { x: e.clientX, y: e.clientY };
+      if (!startMove(id, e)) return false;
+      e.preventDefault();
+      canvas.setPointerCapture(e.pointerId);
+      return true;
+    };
+    canvas.addEventListener("pointerdown", (e) => {
+      down = { x: e.clientX, y: e.clientY };
+      if (e.button !== 0 || this.replay || this.driving) return;
+      e.preventDefault();
+      const { cell, machineId } = this.view.pick(e.clientX, e.clientY);
+      if (isDrawTool(this.tool) && this.tool !== "erase" && cell) {
+        if (this.challenge) return this.toast("The site layout is fixed during the challenge.");
+        stroke = { tool: this.tool, start: cell, cells: [cell] };
+        this.view.controls.enabled = false;
+        this.view.preview = { cells: [cell], color: DRAW_COLOR[this.tool] };
+      } else if (machineId) startMove(machineId, e);
+    });
     canvas.addEventListener("pointermove", (e) => {
+      if (stroke) {
+        const { cell } = this.view.pick(e.clientX, e.clientY);
+        if (!cell) return;
+        if (stroke.tool === "road") {
+          const last = stroke.cells[stroke.cells.length - 1]!;
+          if (last.x !== cell.x || last.y !== cell.y) stroke.cells.push(...lineCells(last, cell).slice(1));
+        } else stroke.cells = rectCells(stroke.start, cell);
+        this.view.preview = { cells: stroke.cells, color: DRAW_COLOR[stroke.tool] };
+        return;
+      }
+      if (moving) {
+        if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) <= 5) return;
+        const { cell } = this.view.pick(e.clientX, e.clientY);
+        const m = this.sim.machine(moving.id)!;
+        moving.cell = cell;
+        const ok = cell && (m.spec.flies || this.sim.world.believedPassable(cell.x, cell.y));
+        this.view.hover(cell, ok ? 0x5ce1e6 : 0xff4d4f);
+        canvas.style.cursor = "grabbing";
+        return;
+      }
       if (this.tool === "select") return this.view.hover(null);
+      if (isDrawTool(this.tool)) {
+        const { cell } = this.view.pick(e.clientX, e.clientY);
+        return this.view.hover(cell, DRAW_COLOR[this.tool]);
+      }
       const { cell } = this.view.pick(e.clientX, e.clientY);
       const ok = cell && this.sim.truth.passable(cell.x, cell.y);
       this.view.hover(cell, ok ? (this.tool === "person" ? 0xff6b1a : 0xffffff) : 0xff4d4f);
     });
     canvas.addEventListener("pointerleave", () => this.view.hover(null));
     canvas.addEventListener("pointerup", (e) => {
+      if (stroke) {
+        const s = stroke;
+        endGesture();
+        down = null;
+        return this.finishStroke(s.tool, s.cells);
+      }
+      if (moving) {
+        const mv = moving;
+        endGesture();
+        canvas.style.cursor = "default";
+        const dragged = !!down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5;
+        down = null;
+        if (dragged && mv.cell) return this.sendMachineTo(mv.id, mv.cell);
+        if (!dragged) this.select(mv.id); // a plain click on a machine (or its label)
+        return;
+      }
       if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) return;
       down = null;
       if (this.replay) return this.toast("Replaying a recording: interaction is disabled. Reset to take control.");
       const { cell, machineId } = this.view.pick(e.clientX, e.clientY);
       if (this.tool === "select") this.select(machineId);
-      else this.applyTool(this.tool, cell, machineId);
+      else if (this.tool === "erase") this.eraseAt(cell);
+      else if (!isDrawTool(this.tool)) this.applyTool(this.tool, cell, machineId);
     });
+    canvas.addEventListener("pointercancel", endGesture);
 
     // Drag and drop from the toolbar: drag a rock onto a road, a worker onto the site,
     // or the wrench onto a machine. Same commands as clicking with the tool.
@@ -825,6 +943,15 @@ export class App {
     const view = this.el.view as HTMLElement;
     const overPanel = (e: Event) => !!(e.target as HTMLElement).closest?.(".toolbar, .layers, .hud, .legend, .operator, .eye");
     view.addEventListener("dragover", (e) => {
+      if (this.draggingMachine && !overPanel(e)) {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        const { cell } = this.view.pick(e.clientX, e.clientY);
+        const m = this.sim.machine(this.draggingMachine);
+        const ok = cell && m && (m.spec.flies || this.sim.world.believedPassable(cell.x, cell.y));
+        this.view.hover(cell, ok ? 0x5ce1e6 : 0xff4d4f);
+        return;
+      }
       const tool = this.dragging;
       if (!tool || overPanel(e)) return;
       e.preventDefault();
@@ -842,6 +969,16 @@ export class App {
       if (e.target === canvas) this.view.hover(null);
     });
     view.addEventListener("drop", (e) => {
+      const id = this.draggingMachine;
+      if (id) {
+        this.draggingMachine = null;
+        this.view.hover(null);
+        if (overPanel(e)) return;
+        e.preventDefault();
+        const { cell } = this.view.pick(e.clientX, e.clientY);
+        if (cell) this.sendMachineTo(id, cell);
+        return;
+      }
       const tool = this.dragging;
       this.dragging = null;
       this.view.hover(null);
@@ -854,10 +991,65 @@ export class App {
   }
 
   /** Tool being dragged from the toolbar, if any. */
-  private dragging: Exclude<Tool, "select"> | null = null;
+  private dragging: Exclude<Tool, "select" | DrawTool> | null = null;
+  /** Machine whose fleet card is being dragged onto the map. */
+  private draggingMachine: string | null = null;
+
+  /** Next id for a zone the operator draws: counted from the recorded commands, so a rewind or replay agrees. */
+  private nextZoneId(): string {
+    const used = new Set(this.sim.history().flatMap((c) => (c.command.type === "addZone" ? [c.command.zone.id] : [])));
+    let n = used.size + 1;
+    while (used.has(`z${n}`)) n++;
+    return `z${n}`;
+  }
+
+  /** A zone rectangle or a road stroke is finished: send it as one command. */
+  private finishStroke(tool: DrawTool, cells: Cell[]): void {
+    if (this.replay) return this.toast("Replaying a recording: interaction is disabled. Reset to take control.");
+    if (tool === "road") {
+      if (cells.length > 80) this.toast("That's a long road: the first 80 cells (400 m) are built.");
+      this.sim.enqueue({ type: "buildRoad", cells: cells.slice(0, 80) });
+      return;
+    }
+    if (tool !== "nogo" && tool !== "slow") return;
+    const xs = cells.map((c) => c.x);
+    const ys = cells.map((c) => c.y);
+    const rect = { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+    const id = this.nextZoneId();
+    this.sim.enqueue({ type: "addZone", zone: { id, kind: tool, rect, speed: 0.5 } });
+    this.toast(tool === "nogo" ? `No-go zone ${id}: routes plan around it. ✖ Erase to remove.` : `Speed limit ${id}: half speed inside. ✖ Erase to remove.`);
+  }
+
+  /** Erase: the newest zone under the cursor, or a parked machine's pin. */
+  private eraseAt(cell: Cell | null): void {
+    if (!cell) return;
+    if (this.replay) return this.toast("Replaying a recording: interaction is disabled. Reset to take control.");
+    const held = this.sim.machines.find((m) => m.stay && Math.abs(m.stay.x - cell.x) <= 1 && Math.abs(m.stay.y - cell.y) <= 1);
+    if (held) {
+      this.sim.enqueue({ type: "sendMachine", machineId: held.id, cell: null });
+      this.toast(`${held.name} released: back in the auction.`);
+      return;
+    }
+    const zone = [...this.sim.userZones].reverse().find((z) => cell.x >= z.rect.x0 && cell.x <= z.rect.x1 && cell.y >= z.rect.y0 && cell.y <= z.rect.y1);
+    if (!zone) return this.toast("Nothing drawn here. Click inside a no-go or slow zone, or on a machine's cyan pin.");
+    this.sim.enqueue({ type: "removeZone", id: zone.id });
+  }
+
+  /** Drag-and-drop of a machine: send it to the spot and keep it there until released. */
+  private sendMachineTo(id: string, cell: Cell): void {
+    if (this.replay) return this.toast("Replaying a recording: interaction is disabled. Reset to take control.");
+    if (this.challenge) return this.toast("The fleet runs itself during the challenge.");
+    const m = this.sim.machine(id);
+    if (!m) return;
+    if (m.kind === "water") return this.toast("The water truck is manned: its driver goes where they like.");
+    if (m.broken) return this.toast(`${m.name} is broken down.`);
+    if (!m.spec.flies && !this.sim.world.believedPassable(cell.x, cell.y)) return this.toast("It can't drive there: pick open ground or a road.");
+    this.sim.enqueue({ type: "sendMachine", machineId: id, cell });
+    this.toast(`${m.name} sent to (${cell.x},${cell.y}). It stays there until released (✖ Erase on its pin, or the card's button).`);
+  }
 
   /** Put a worker, a rock or a breakdown where the user pointed. Returns false if the spot doesn't take it. */
-  private applyTool(tool: Exclude<Tool, "select">, cell: Cell | null, machineId: string | null): boolean {
+  private applyTool(tool: Exclude<Tool, "select" | DrawTool>, cell: Cell | null, machineId: string | null): boolean {
     if (this.challenge && (tool === "radio" || tool === "blast" || tool === "sensor")) {
       this.toast(`${tool === "radio" ? "Radio loss" : tool === "sensor" ? "Sensor faults" : "Blasting"} isn't part of the challenge's sabotage budget.`);
       return false;
@@ -2042,7 +2234,7 @@ export class App {
   private refreshFleet(force = false): void {
     const sim = this.sim;
     const w = this.why;
-    const key = JSON.stringify([this.view.selected, sim.machines.map((m) => [m.state, m.thought, m.load?.tonnes ?? 0, m.broken, gaugeKey(m)]), w && [w.machineId, w.tick, w.source, w.answer, w.pending, this.showFacts], this.driving?.id]);
+    const key = JSON.stringify([this.view.selected, sim.machines.map((m) => [m.state, m.thought, m.load?.tonnes ?? 0, m.broken, gaugeKey(m), m.stay]), w && [w.machineId, w.tick, w.source, w.answer, w.pending, this.showFacts], this.driving?.id]);
     if (force) (this.el.fleet as HTMLElement & { _key?: string })._key = "";
     renderIf(this.el.fleet, key, () => sim.machines.map((m) => this.renderMachine(m)));
   }
@@ -2053,7 +2245,25 @@ export class App {
     const kind = { truck: "hauler · 30 t", loader: "wheel loader", excavator: "excavator", drone: "survey drone", water: "water truck · manned" }[m.kind];
     const card = h(
       `div.machine${sel ? ".sel" : ""}`,
-      { on: { click: () => this.select(sel ? null : m.id) } },
+      {
+        on: {
+          click: () => this.select(sel ? null : m.id),
+          dragstart: (ev: Event) => {
+            const e = ev as DragEvent;
+            this.draggingMachine = m.id;
+            e.dataTransfer?.setData("text/plain", m.id);
+            if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+            const ghost = h("div.drag-ghost.machine-ghost", m.id);
+            document.body.append(ghost);
+            e.dataTransfer?.setDragImage(ghost, 22, 22);
+            setTimeout(() => ghost.remove(), 0);
+          },
+          dragend: () => {
+            this.draggingMachine = null;
+            this.view.hover(null);
+          },
+        },
+      },
       h(
         "div.top",
         h("span.id", m.id),
@@ -2062,6 +2272,20 @@ export class App {
       ),
       h("div.thought", m.thought),
     );
+    if (m.kind !== "water" && !this.replay && !this.challenge) {
+      card.draggable = true;
+      card.title = "Drag onto the map to send it there";
+    }
+    if (m.stay) {
+      const at = m.stay;
+      card.append(
+        h(
+          "div.held",
+          `📍 held at (${at.x},${at.y}) `,
+          h("button.btn.small", { title: "Back to the fleet's auction", on: { click: (e: Event) => (e.stopPropagation(), this.sim.enqueue({ type: "sendMachine", machineId: m.id, cell: null })) } }, "Release"),
+        ),
+      );
+    }
     if (!m.spec.flies && m.kind !== "water") {
       const hot = m.hydTemp >= HYD_PULL ? ".hot" : m.hydTemp >= HYD_WATCH ? ".warm" : "";
       const low = m.fuel < 0.25 ? ".warm" : "";
@@ -2648,6 +2872,7 @@ export class App {
       h("p", h("b", "No AI in the control loop. "), "Work is allocated by a contract-net auction, paths by A* on the fleet's shared map, traffic by cell reservations and one-lane corridor locks with deadlock breaking. A deterministic safety layer stops machines near perceived people and always overrides."),
       h("p", h("b", "Honest perception. "), "Machines never read ground truth for dynamic things. Sensors have range, field of view, occlusion, noise, misclassification and ghosts; detections from every machine (and the drone) are fused into shared tracks. The machine's-eye view (E) shows one machine's raw detections next to the truth; the fleet's-belief view (B) shows the whole map as the fleet knows it."),
       h("p", h("b", "Degrading safely. "), "Dust, rain and darkness shorten sensor reach, and wet roads lengthen the stop zone, so machines slow to stop within what they can still see. Battery-electric trucks plan their charging around grid peaks: they top up before one, and during one work down to a smaller reserve. A machine with a failed lidar or camera drives in cautious mode to the workshop, with the drone flying ahead of it to watch the road: the drone's view goes on the shared map, and the safety layer reads that map. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."),
+      h("p", h("b", "Drawing on the map. "), "No-go zones, speed limits, new roads and machines sent to a spot are commands like any other: recorded, replayed, and part of a shared link. A drawn road through rock becomes a dig job; a held machine is out of the auction until released, and the tasks that miss it say so."),
       h("p", h("b", "Business case. "), "The same work costed two ways: autonomous, as measured in this run (one remote operator, the kit per machine-hour), and manned (a driver per machine, with part of the shift lost to breaks and changeovers). Fuel is estimated from each machine's time working, driving and idling. Every assumption is editable on the tab."),
       h("p", h("b", "Black box. "), "Every emergency stop, incident and near miss saves a snapshot of what that machine knew and did, including people within sensor range that no sensor had picked up. A clip rewinds the run to 15 s before and replays it through the machine's eye; since the snapshot is part of the deterministic state, the replay reaches the same entry."),
       h("p", h("b", "Rounded turns. "), "Machines drive cell centre to cell centre, which is what safety, reservations and replays use. On screen, each corner of a path is drawn as a short curve and the machine points along it, so turns look like a vehicle's, not a pivot; the drawn position is never more than about a quarter of a cell from the simulated one."),

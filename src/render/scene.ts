@@ -360,6 +360,7 @@ export class SceneView {
     }
     labelEl.addEventListener("pointerdown", (e) => {
       e.stopPropagation();
+      if (this.onLabelDown?.(m.id, e)) return; // a drag may follow; the click selects on release
       this.selected = m.id;
       this.onSelect?.(m.id);
     });
@@ -411,6 +412,8 @@ export class SceneView {
   }
 
   onSelect: ((id: string | null) => void) | null = null;
+  /** A machine's label was pressed: the start of dragging it somewhere. */
+  onLabelDown: ((id: string, e: PointerEvent) => boolean) | null = null;
 
   /** Record positions before a simulation step, for interpolation. */
   snapshot(): void {
@@ -853,8 +856,15 @@ export class SceneView {
   }
 
   private overlayObjects: THREE.Object3D[] = [];
+  /** What the user is drawing right now (zone rectangle or road stroke), shown before it is sent. */
+  preview: { cells: Cell[]; color: number } | null = null;
   private readonly reusable = {
     noGoMat: new THREE.MeshBasicMaterial({ color: 0xff4d4f, transparent: true, opacity: 0.18, depthWrite: false }),
+    slowMat: new THREE.MeshBasicMaterial({ color: 0xffb020, transparent: true, opacity: 0.34, depthWrite: false }),
+    previewMat: new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45, depthWrite: false }),
+    heldMat: new THREE.MeshBasicMaterial({ color: 0x5ce1e6, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false }),
+    heldRing: new THREE.RingGeometry(0.42, 0.55, 32).rotateX(-Math.PI / 2),
+    heldPost: new THREE.CylinderGeometry(0.04, 0.04, 1.6, 6),
     blastMat: new THREE.MeshBasicMaterial({ color: 0xff8a00, transparent: true, opacity: 0.3, depthWrite: false }),
     blastRingMat: new THREE.MeshBasicMaterial({ color: 0xffb020, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false }),
     blastCloudMat: new THREE.MeshLambertMaterial({ color: 0x9c8466, transparent: true, opacity: 0.7, depthWrite: false }),
@@ -887,6 +897,42 @@ export class SceneView {
         m.position.set(x + 0.5, elevation(x + 0.5, y + 0.5) + 0.08, y + 0.5);
         add(m);
       }
+
+    // Speed limits drawn by the operator: amber cells.
+    for (const z of sim.userZones) {
+      if (z.kind !== "slow") continue;
+      for (let y = z.rect.y0; y <= z.rect.y1; y++)
+        for (let x = z.rect.x0; x <= z.rect.x1; x++) {
+          const m = new THREE.Mesh(this.reusable.cellBox, this.reusable.slowMat);
+          m.position.set(x + 0.5, elevation(x + 0.5, y + 0.5) + 0.07, y + 0.5);
+          add(m);
+        }
+    }
+
+    // Where the operator has parked a machine: a cyan pin.
+    for (const mc of sim.machines) {
+      if (!mc.stay) continue;
+      const gx = mc.stay.x + 0.5;
+      const gz = mc.stay.y + 0.5;
+      const gy = elevation(gx, gz);
+      const ring = new THREE.Mesh(this.reusable.heldRing, this.reusable.heldMat);
+      ring.position.set(gx, gy + 0.1, gz);
+      ring.scale.setScalar(1 + 0.12 * Math.sin(this.time * 3));
+      add(ring);
+      const post = new THREE.Mesh(this.reusable.heldPost, this.reusable.heldMat);
+      post.position.set(gx, gy + 0.8, gz);
+      add(post);
+    }
+
+    // The stroke or rectangle being drawn.
+    if (this.preview) {
+      this.reusable.previewMat.color.setHex(this.preview.color);
+      for (const c of this.preview.cells.slice(0, 2500)) {
+        const m = new THREE.Mesh(this.reusable.cellBox, this.reusable.previewMat);
+        m.position.set(c.x + 0.5, Math.max(elevation(c.x + 0.5, c.y + 0.5), this.topAt(c)) + 0.1, c.y + 0.5);
+        add(m);
+      }
+    }
 
     // Blast exclusion zone: pulsing amber while it is cleared, a dust cloud once fired.
     const blast = sim.blast;

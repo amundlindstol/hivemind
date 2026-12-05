@@ -59,7 +59,7 @@ import {
   TICK_HZ,
   type TaskRuntime,
   type TimedCommand,
-  type Track, type SensorKind } from "./types";
+  type Track, type SensorKind, type UserZone } from "./types";
 
 export interface SimOptions {
   seed?: number;
@@ -179,6 +179,12 @@ export class Simulation {
 
   private pending: Command[] = [];
   private noGo = new Set<number>();
+  /** Zones the operator drew; their no-go cells, and a counter that changes whenever any no-go changes. */
+  readonly userZones: UserZone[] = [];
+  /** When each machine last logged crossing a no-go zone to get out of a pocket. */
+  private readonly escapeLogged = new Map<string, number>();
+  private userNoGo = new Set<number>();
+  private noGoVersion = 0;
   /** The current blast, if any, and the cells of its exclusion zone while it is active. */
   blast: BlastState | null = null;
   readonly blastCells = new Set<number>();
@@ -304,6 +310,18 @@ export class Simulation {
       case "sensorFault":
         this.setSensorFault(c.machineId, c.sensor);
         break;
+      case "addZone":
+        this.addZone(c.zone);
+        break;
+      case "removeZone":
+        this.removeZone(c.id);
+        break;
+      case "buildRoad":
+        this.buildRoad(c.cells);
+        break;
+      case "sendMachine":
+        this.sendMachine(c.machineId, c.cell);
+        break;
       case "setElectric":
         this.setElectric(c.on);
         break;
@@ -408,7 +426,7 @@ export class Simulation {
 
   /** No-go for planning: the mission's zones plus an active blast's exclusion zone. */
   private noGoHas(k: number): boolean {
-    return this.noGo.has(k) || this.blastCells.has(k);
+    return this.noGo.has(k) || this.userNoGo.has(k) || this.blastCells.has(k);
   }
 
   get seconds(): number {
@@ -611,6 +629,19 @@ export class Simulation {
       }
       if (t.note !== note) t.note = note;
     }
+    // Machines the operator has parked somewhere are out of the auction: say so when the task misses them.
+    const HELD = "waiting: held by the operator: ";
+    if (t.spec.kind === "haul" && t.status === "active" && (!t.note || t.note.startsWith(HELD))) {
+      const held = (kinds: Machine["kind"][]) => this.machines.filter((m) => kinds.includes(m.kind) && m.stay && !m.broken).map((m) => m.id);
+      const from = t.spec.from;
+      const hauling = this.machines.some((m) => m.kind === "truck" && m.job?.type === "haul" && m.job.taskId === t.spec.id);
+      const serving = this.machines.filter((m) => m.job?.type === "serve" && m.job.pileId === from);
+      const loading = serving.some((m) => m.job?.type === "serve" && m.job.phase === "working");
+      const ids = [...(hauling ? [] : held(["truck"])), ...(loading ? [] : held(["loader", "excavator"]))];
+      const coming = loading ? [] : serving.map((m) => m.id);
+      const note = ids.length ? `${HELD}${ids.join(", ")}.${coming.length ? ` ${coming.join(", ")} on the way to load instead.` : " Release to speed this up."}` : "";
+      if (t.note !== note) t.note = note;
+    }
     // Not stuck, but slow: say why, so a quiet task is never a mystery.
     const SLOW = "slowed: ";
     if (!t.note || t.note.startsWith(SLOW)) {
@@ -653,7 +684,7 @@ export class Simulation {
     const dump = this.dump(t.spec.to);
     if (!pile || !dump) return null;
     // The answer only changes with the map, the no-go zones or the broken machines.
-    const key = `${t.spec.id}|${this.world.version}|${this.noGo.size}:${this.blastSerial}|${broken.map((m) => `${m.id}@${m.cell.x},${m.cell.y}`).join(";")}`;
+    const key = `${t.spec.id}|${this.world.version}|${this.noGo.size}:${this.noGoVersion}:${this.blastSerial}|${broken.map((m) => `${m.id}@${m.cell.x},${m.cell.y}`).join(";")}`;
     const cached = this.routeStallCache.get(key);
     if (cached !== undefined) return cached;
     const reason = this.brokenBlockers(pile, dump, broken);
@@ -697,7 +728,7 @@ export class Simulation {
 
   /** Machines free to take new work. */
   private isAvailable(m: Machine): boolean {
-    if (this.offline(m) || m.pendingDecision) return false;
+    if (this.offline(m) || m.pendingDecision || m.stay) return false;
     if (this.needsUpkeep(m)) return false;
     if (!m.job) return true;
     return m.job.type === "park" || m.job.type === "patrol";
@@ -709,6 +740,10 @@ export class Simulation {
    * Fully deterministic, no LLM involved: this is the "hive".
    */
   private auction(): void {
+    // Machines the operator sent somewhere go back there after any errand (fuel, workshop).
+    for (const m of this.machines) {
+      if (m.stay && !m.job && !this.offline(m) && !m.pendingDecision) m.job = { type: "park", taskId: null, spot: m.stay };
+    }
     if (!this.missionActive()) {
       this.parkIdle();
       return;
@@ -978,7 +1013,7 @@ export class Simulation {
 
   /** Path cost estimate with caching, using the fleet's map. */
   cost(from: Cell, to: Cell): number {
-    const version = `${this.world.version}:${this.noGo.size}:${this.blastSerial}`;
+    const version = `${this.world.version}:${this.noGo.size}:${this.noGoVersion}:${this.blastSerial}`;
     if (version !== this.pathCostVersion) {
       this.pathCostCache.clear();
       this.pathCostVersion = version;
@@ -1079,6 +1114,12 @@ export class Simulation {
       case "service":
         return this.runService(m, job);
       case "park": {
+        if (m.spec.flies && m.stay) {
+          // Sent somewhere: hover there and watch.
+          this.fly(m, cellCenter(job.spot), 6);
+          m.state = "flying";
+          return true;
+        }
         if (m.spec.flies) {
           const r = this.fly(m, cellCenter(job.spot), 0);
           if (r) m.state = "parked";
@@ -1087,7 +1128,7 @@ export class Simulation {
         const r = this.drive(m, job.spot);
         if (r === "arrived") {
           m.state = "parked";
-          if (!job.taskId) {
+          if (!job.taskId && !m.stay) {
             m.job = null;
             m.thought = "Parked.";
           }
@@ -1492,6 +1533,28 @@ export class Simulation {
       m.berth.clear();
       res = findPath(this.world.known, m.cell, goal, { isBlocked: this.pathBlocked(m, goal), extraCost });
     }
+    if (!res && (this.noGo.size > 0 || this.userNoGo.size > 0)) {
+      // Boxed in by a no-go zone (an operator drove it there, or the zone was drawn around it):
+      // cross the zone by the shortest way rather than stay put for good. Blast zones stay walls.
+      const strict = this.pathBlocked(m, goal);
+      const escape = findPath(this.world.known, m.cell, goal, {
+        isBlocked: (x, y) => {
+          const k = cellKey(x, y);
+          if (this.blastCells.has(k) || !(this.noGo.has(k) || this.userNoGo.has(k))) return strict(x, y);
+          return !this.world.believedPassable(x, y) || m.avoid.has(k);
+        },
+        extraCost: (x, y) => extraCost(x, y) + (this.noGo.has(cellKey(x, y)) || this.userNoGo.has(cellKey(x, y)) ? 25 : 0),
+      });
+      if (escape) {
+        res = escape;
+        const last = this.escapeLogged.get(m.id) ?? -Infinity;
+        if (this.tick - last > 600) {
+          this.escapeLogged.set(m.id, this.tick);
+          this.log("warning", `${m.id} is boxed in by a no-go zone: crossing it by the shortest way to (${goal.x},${goal.y}).`, m.id);
+        }
+        m.thought = "Boxed in by a no-go zone: crossing it by the shortest way out.";
+      }
+    }
     // Waiting time survives a replan toward the same goal (map updates must not reset patience).
     if (!m.goal || m.goal.x !== goal.x || m.goal.y !== goal.y) m.waitTicks = 0;
     m.goal = { ...goal };
@@ -1690,7 +1753,7 @@ export class Simulation {
     const top = (loaded ? m.spec.speedLoaded : m.spec.speed) / CELL_METERS;
     const turnFactor = Math.abs(diff) > 1.2 ? 0.15 : Math.abs(diff) > 0.5 ? 0.5 : 1;
     const slow = (this.slowUntil.get(m.id) ?? 0) > this.tick ? 0.35 : 1;
-    const target_v = top * terrainFactor * m.safetyFactor * turnFactor * slow * this.sightSpeedFactor(m) * this.tractionFactor();
+    const target_v = top * terrainFactor * m.safetyFactor * turnFactor * slow * Math.min(this.sightSpeedFactor(m) * this.tractionFactor(), this.zoneSpeed(m.pos)); // a drawn speed limit caps; it doesn't stack with the weather
     const accel = 0.35 * DT;
     m.speed = m.speed < target_v ? Math.min(target_v, m.speed + accel) : Math.max(target_v, m.speed - accel * 3);
     const step = Math.max(m.speed * DT, 0.004);
@@ -3302,6 +3365,135 @@ export class Simulation {
       if (drone.job?.type === "patrol") drone.job = null; // the auction hands out the usual patrol
       this.escortOf = null;
     }
+  }
+
+  // ------------------------------------------------------- drawn on the map
+
+  /** Speed limit at a position from the slow zones drawn there (1 = none). */
+  zoneSpeed(p: Vec2): number {
+    let f = 1;
+    for (const z of this.userZones) {
+      if (z.kind !== "slow") continue;
+      if (p.x >= z.rect.x0 && p.x < z.rect.x1 + 1 && p.y >= z.rect.y0 && p.y < z.rect.y1 + 1) f = Math.min(f, z.speed);
+    }
+    return f;
+  }
+
+  private addZone(z: UserZone): void {
+    const r = {
+      x0: Math.max(0, Math.min(z.rect.x0, z.rect.x1)),
+      y0: Math.max(0, Math.min(z.rect.y0, z.rect.y1)),
+      x1: Math.min(this.truth.width - 1, Math.max(z.rect.x0, z.rect.x1)),
+      y1: Math.min(this.truth.height - 1, Math.max(z.rect.y0, z.rect.y1)),
+    };
+    if (this.userZones.some((o) => o.id === z.id) || r.x1 < r.x0 || r.y1 < r.y0) return;
+    const zone: UserZone = { id: z.id, kind: z.kind, rect: r, speed: Math.max(0.2, Math.min(0.9, z.speed || 0.5)) };
+    this.userZones.push(zone);
+    this.syncUserNoGo();
+    const size = `${(r.x1 - r.x0 + 1) * CELL_METERS} × ${(r.y1 - r.y0 + 1) * CELL_METERS} m at (${r.x0},${r.y0})`;
+    this.log(
+      "plan",
+      zone.kind === "nogo"
+        ? `No-go zone ${zone.id} drawn: ${size}. Routes plan around it; machines inside drive out.`
+        : `Speed limit ${zone.id} drawn: ${size}, ${Math.round(zone.speed * 100)}% of top speed.`,
+    );
+  }
+
+  private removeZone(id: string): void {
+    const i = this.userZones.findIndex((z) => z.id === id);
+    if (i < 0) return;
+    const [z] = this.userZones.splice(i, 1);
+    this.syncUserNoGo();
+    this.log("plan", `${z!.kind === "nogo" ? "No-go zone" : "Speed limit"} ${id} removed.`);
+  }
+
+  private syncUserNoGo(): void {
+    this.userNoGo = new Set();
+    for (const z of this.userZones) {
+      if (z.kind !== "nogo") continue;
+      for (let y = z.rect.y0; y <= z.rect.y1; y++) for (let x = z.rect.x0; x <= z.rect.x1; x++) this.userNoGo.add(cellKey(x, y));
+    }
+    this.noGoVersion++;
+    for (const m of this.machines) m.mapVersion = -1; // replan around (or through) it
+  }
+
+  /**
+   * A road drawn on the map. Open ground and pit floor are graded at once (cheaper to drive
+   * than rough ground, so routes change). Rock has to be dug out: it becomes a clearing job
+   * for the excavator, and a road once it's done.
+   */
+  private buildRoad(cells: readonly Cell[]): void {
+    const occupied = new Set<number>();
+    for (const p of this.piles) for (const c of p.def.cells) occupied.add(cellKey(c.x, c.y));
+    for (const d of this.dumps) for (const c of d.def.cells) occupied.add(cellKey(c.x, c.y));
+    const graded: Cell[] = [];
+    const rock: Cell[] = [];
+    const seen = new Set<number>();
+    for (const c of cells.slice(0, 80)) {
+      const k = cellKey(c.x, c.y);
+      if (seen.has(k) || !this.truth.inBounds(c.x, c.y) || occupied.has(k)) continue;
+      seen.add(k);
+      const t = this.truth.get(c.x, c.y);
+      if (t === Terrain.Ground || t === Terrain.PitFloor) graded.push({ x: c.x, y: c.y });
+      else if (t === Terrain.Rock && !this.placedDebris.has(k) && !this.clearTargets.some((ct) => !ct.cleared && ct.def.cells.some((cc) => cc.x === c.x && cc.y === c.y))) rock.push({ x: c.x, y: c.y });
+    }
+    if (graded.length) {
+      for (const c of graded) this.truth.set(c.x, c.y, Terrain.Road);
+      this.world.clearCells(graded, Terrain.Road);
+      this.log("plan", `New road graded: ${graded.length} cell${graded.length > 1 ? "s" : ""} (${graded.length * CELL_METERS} m) from (${graded[0]!.x},${graded[0]!.y}). Routes that save time move onto it.`);
+    }
+    if (rock.length) this.cutThrough(rock.slice(0, 8));
+    if (!graded.length && !rock.length) this.log("warning", "Nothing to build there: roads go on open ground, the pit floor, or through rock (dug out by the excavator).");
+  }
+
+  /** Rock on a drawn road: a clearing job that leaves road behind. */
+  private cutThrough(cells: Cell[]): void {
+    const keys = new Set(cells.map((c) => cellKey(c.x, c.y)));
+    const exc = this.machines.find((x) => x.kind === "excavator" && !x.broken);
+    const spots: Cell[] = [];
+    for (const c of cells)
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        const s = { x: c.x + dx, y: c.y + dy };
+        if (keys.has(cellKey(s.x, s.y)) || !this.world.believedPassable(s.x, s.y)) continue;
+        spots.push(s);
+      }
+    spots.sort((a, b) => (exc ? this.cost(exc.cell, a) - this.cost(exc.cell, b) : 0) || a.y - b.y || a.x - b.x);
+    const workSpot = spots.find((s) => !exc || Number.isFinite(this.cost(exc.cell, s)));
+    if (!workSpot) {
+      this.log("warning", `Can't cut a road through the rock at (${cells[0]!.x},${cells[0]!.y}): the excavator has nowhere to stand. Start the road from open ground.`);
+      return;
+    }
+    const id = `cut-${this.nextDebrisTarget++}`;
+    this.clearTargets.push({
+      def: { id, name: `Road cut at (${cells[0]!.x},${cells[0]!.y})`, cells, restoreTo: Terrain.Road, workSpot },
+      cleared: false,
+      dynamic: true,
+    });
+    this.addTask({ id: `clear-${id}`, kind: "clear", target: id, dependsOn: [] }, "road drawn through rock");
+    this.log("plan", `Road through rock at (${cells[0]!.x},${cells[0]!.y}): ${cells.length} cell${cells.length > 1 ? "s" : ""} for the excavator to dig out (about ${6 * cells.length} s of digging).`);
+  }
+
+  /** Send a machine somewhere and keep it there (null: release it back to the fleet). */
+  private sendMachine(id: string, cell: Cell | null): void {
+    const m = this.machine(id);
+    if (!m || m.kind === "water" || m.broken || m.manual) return;
+    if (!cell) {
+      if (!m.stay) return;
+      m.stay = null;
+      if (m.job?.type === "park" && !m.job.taskId) m.job = null;
+      m.thought = "Released: back in the auction.";
+      this.log("auction", `${m.id} released by the operator; it rejoins the auction.`, m.id);
+      return;
+    }
+    if (!this.truth.inBounds(cell.x, cell.y) || (!m.spec.flies && !this.world.believedPassable(cell.x, cell.y))) {
+      this.log("warning", `${m.id} can't be sent to (${cell.x},${cell.y}): it isn't open ground on the fleet's map.`, m.id);
+      return;
+    }
+    if (m.job && m.job.type !== "park" && m.job.type !== "patrol") this.abortJob(m, "sent elsewhere by the operator");
+    m.stay = { x: cell.x, y: cell.y };
+    m.job = { type: "park", taskId: null, spot: m.stay };
+    m.thought = m.spec.flies ? `Sent to (${cell.x},${cell.y}) by the operator: flying there to watch.` : `Sent to (${cell.x},${cell.y}) by the operator: driving there and staying until released.`;
+    this.log("auction", `${m.id} sent to (${cell.x},${cell.y}) by the operator; out of the auction until released.`, m.id);
   }
 
   /** Grip on wet roads: top speed drops with the rain. */

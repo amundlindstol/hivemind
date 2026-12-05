@@ -370,3 +370,24 @@ so the excavator clears the way first.
 
 - **Default:** a machine keeps working on low fuel (tanks never run completely dry
   in the simulation) or hot oil while its bay is cut off.
+
+## 30. Drawing on the map
+
+No-go and slow zones are rectangles (one drag); roads are a painted stroke, at
+most 80 cells, of which at most 8 rock cells become one dig job (more would keep the
+excavator busy for minutes). A slow zone is half speed and caps the speed rather
+than multiplying with the weather's slowdown. A machine dragged somewhere stays
+until released; there is no timer. Zone ids count the zones drawn so far
+(`z1`, `z2`, …), from the recorded commands, so a rewind or replay agrees.
+
+- **Default:** drawing is off in the challenge and in replays.
+- **Default:** a machine boxed in by a no-go zone crosses it (the shortest way,
+  never through a blast zone) rather than wait. The fuzz found the case: an
+  operator drove a truck into a pocket off the north road while the mission said
+  to avoid it.
+- **Default:** the fuzz limit is now 4000 s of site time on both sites; scenarios
+  with breakdowns, bad weather and operator drawings piled up can take that long,
+  and the silent-stall check still catches any unexplained stall.
+- **Questions:** should the slow zone's speed be adjustable (a slider on the zone)?
+  Polygons instead of rectangles? Should a held machine be released automatically
+  when the mission ends?

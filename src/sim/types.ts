@@ -1,6 +1,6 @@
 /** Core simulation types shared by the sim, the AI host and the renderer. */
 import type { Cell, Vec2 } from "./grid";
-import type { MaterialKind } from "./site";
+import type { MaterialKind, Rect } from "./site";
 import type { MissionPlan, TaskSpec } from "../ai/schema";
 
 export const TICK_HZ = 10;
@@ -133,6 +133,8 @@ export interface Machine {
    * remote operator took over. The controller only knows its position, like GPS.
    */
   manual: ManualControl | null;
+  /** Sent here by the operator: it goes and stays, out of the auction, until released. */
+  stay: Cell | null;
   /** Fuel, 0..1 of a full tank. */
   fuel: number;
   /** Battery-electric: `fuel` is then the battery's state of charge, refilled at the chargers. */
@@ -279,6 +281,11 @@ export type Command =
   | { type: "setDust"; level: number }
   /** Rain 0..1 and night: sensors see less, wet roads need longer to stop. */
   | { type: "setWeather"; rain?: number; night?: boolean }
+  /** Drawn on the map: zones, roads, and machines sent somewhere. */
+  | { type: "addZone"; zone: UserZone }
+  | { type: "removeZone"; id: string }
+  | { type: "buildRoad"; cells: Cell[] }
+  | { type: "sendMachine"; machineId: string; cell: Cell | null }
   /** Switch every truck between diesel and battery-electric. */
   | { type: "setElectric"; on: boolean }
   | { type: "setComms"; machineId: string; seconds: number }
@@ -336,6 +343,14 @@ export interface Metrics {
 
 /** Lidar measures distance in any light but can't tell what a thing is; cameras classify but need light. */
 export type SensorKind = "lidar" | "camera";
+
+/** A zone the operator drew on the map: keep out, or a lower speed limit (share of top speed). */
+export interface UserZone {
+  id: string;
+  kind: "nogo" | "slow";
+  rect: Rect;
+  speed: number;
+}
 
 export type BlackBoxKind = "estop" | "incident" | "near_miss" | "sensor_fault";
 
