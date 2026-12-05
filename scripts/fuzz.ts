@@ -12,6 +12,9 @@ const prompts = [
 ];
 // FUZZ_SITE=mine fuzzes the open-cut mine; the prompts differ only where the layouts do.
 const SITE = process.env.FUZZ_SITE === "mine" ? "mine" : "quarry";
+// Ticks a mission may take. The mine's detours (a no-go ramp, the rockfall) make its runs longer;
+// a real stall is caught sooner by the silent-stall check below.
+const LIMIT = Number(process.env.FUZZ_LIMIT ?? (SITE === "mine" ? 30000 : 20000));
 if (SITE === "mine") prompts[3] = "Haul 150 t from pile B to spoil and 150 t from pile A to the crusher, avoid the west ramp, then park";
 const setTimeoutTick: [number, string][] = [];
 const n = Number(process.argv[2] ?? 20);
@@ -32,7 +35,7 @@ for (let seed = 1; seed <= n; seed++) {
   // Invariant: an open haul task never goes long without a delivery unless its note says why.
   const lastProgress = new Map<string, { tick: number; delivered: number }>();
   let silentStall = "";
-  for (let t = 0; t < 20000 && !done; t += 50) {
+  for (let t = 0; t < LIMIT && !done; t += 50) {
     for (const task of sim.tasks) {
       if (task.spec.kind !== "haul" || (task.status !== "open" && task.status !== "active")) continue;
       const k = `${sim.mission?.id}:${task.spec.id}`;

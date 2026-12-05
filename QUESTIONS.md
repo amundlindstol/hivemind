@@ -266,6 +266,11 @@ by id, so the API still accepts no free text into the system prompt.
 - **Default:** the quarry; `?site=mine` or the header picker for the mine. The
   showcase always runs on the quarry (its script places people and debris on
   quarry roads). Recordings without a site field replay on the quarry.
+- **Fuzz limit:** mine runs get 3000 s instead of 2000 s. With "avoid the west
+  ramp", a machine in the west of the pit leaves by the east ramp and drives round
+  the rockfall to the fuel bay in the far west; two seeds of 300 took 2160 s and
+  2745 s (dust, breakdowns, 11 hand-overs) without stalling. A second fuel bay in
+  the east would shorten that; left out to keep the layout simple.
 - **Questions:** is a two-ramp pit the right second site, or would a different
   kind of operation (e.g. a road-building site or a port yard) show more? Should
   sites be loadable from a file (a site editor) rather than built in code?
