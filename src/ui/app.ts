@@ -9,6 +9,7 @@ import { CASES, type CalibrationPoint, type CalibrationResult, caseRequest, scor
 import type { Explanation } from "../ai/explain";
 import { learnFromOperator } from "../ai/learning";
 import { type Assumptions, DEFAULT_ASSUMPTIONS, businessCase } from "../sim/businessCase";
+import type { AskAnswer } from "../ai/ask";
 import { SITE_IDS, SITE_NAMES, type SiteId, isSiteId } from "../sim/site";
 import { type ShiftReport, reportMarkdown } from "../ai/report";
 import type { MissionPlan } from "../ai/schema";
@@ -38,7 +39,7 @@ import { runForecasts } from "./forecastPool";
 import { Timeline } from "./timeline";
 
 type Tool = "select" | "person" | "debris" | "break" | "radio" | "sensor" | "blast";
-type Tab = "events" | "blackbox" | "decisions" | "productivity" | "business" | "about";
+type Tab = "events" | "ask" | "blackbox" | "decisions" | "productivity" | "business" | "about";
 
 /** Event log filters: which event kinds each one shows (null = everything). */
 const EVENT_FILTERS = {
@@ -447,8 +448,9 @@ export class App {
 
     const tabs: Array<[Tab, string]> = [
       ["events", "Event log"],
+      ["ask", "💬 Ask"],
       ["blackbox", "🛑 Black box"],
-      ["decisions", "Decisions & engines"],
+      ["decisions", "Decisions"],
       ["productivity", "Productivity"],
       ["business", "💰 Business case"],
       ["about", "How it works"],
@@ -1411,6 +1413,57 @@ export class App {
     this.el.view.append(card);
   }
 
+  // ----------------------------------------------------------- ask the log
+
+  private readonly askOut = h("div.ask-out");
+  private askSerial = 0;
+
+  private renderAsk(): Node[] {
+    const input = h("input.ask-input", {
+      type: "text",
+      maxLength: 300,
+      placeholder: "Ask about this run, e.g. Why did T2 stop at 03:10?",
+      on: { keydown: (e: Event) => (e as KeyboardEvent).key === "Enter" && go() },
+    }) as HTMLInputElement;
+    const go = (q = input.value.trim()) => {
+      if (q.length < 2) return;
+      input.value = q;
+      const serial = ++this.askSerial;
+      void this.host.ask(q, (a) => serial === this.askSerial && this.showAnswer(a));
+    };
+    const examples = ["What happened to T2?", "Why was the haul slow?", "Were there any near misses?", "Which machines broke down?", "What happened around 03:00?"];
+    return [
+      h(
+        "p.small.muted",
+        "Questions about this run, answered only from what the simulation logged: the shift report's facts, the event log, decisions and the black box. Every sentence cites its facts; a sentence that cites nothing or states a number its facts don't contain is removed. Click a citation with a time to rewind to just before it.",
+      ),
+      h("div.ask-row", input, h("button.btn.small.primary", { on: { click: () => go() } }, "Ask")),
+      h("div.ask-examples", ...examples.map((q) => h("button.chip", { on: { click: () => go(q) } }, q))),
+      this.askOut,
+    ];
+  }
+
+  private showAnswer(a: AskAnswer): void {
+    clear(this.askOut);
+    const cite = (n: number) => {
+      const f = a.facts[n]!;
+      return h(
+        `button.cite${f.tick !== null ? ".at" : ""}`,
+        {
+          title: f.text,
+          on: { click: () => (f.tick !== null ? this.seek(Math.max(0, f.tick - 100)) : this.toast(f.text)) },
+        },
+        `[${n + 1}]`,
+      );
+    };
+    const by = a.source === "llm" ? "Claude, from the logged facts, checked" : "Matching log entries (no model)";
+    this.askOut.append(h("div.ask-q", `“${a.question}”`), h("div.small.muted", `${by}${a.costUsd ? ` · $${a.costUsd.toFixed(4)}` : ""}${a.pending ? " · asking Claude…" : ""}`));
+    if (a.note) this.askOut.append(h("div.small.muted", a.note));
+    if (a.unanswered || !a.sentences.length) this.askOut.append(h("p", "The log doesn't say. Try naming a machine (T2), a time (03:10) or a topic (fuel, stops, rain)."));
+    else this.askOut.append(h("ul.ask-answer", ...a.sentences.map((s) => h("li", s.text, " ", ...s.cites.map(cite)))));
+    if (a.dropped.length) this.askOut.append(h("details.small", h("summary", `Removed by the fact check (${a.dropped.length})`), h("ul", ...a.dropped.map((d) => h("li", h("s", d.text), ` (${d.why})`)))));
+  }
+
   // ------------------------------------------------------------- black box
 
   private clip: { until: number; entry: BlackBoxEntry } | null = null;
@@ -2212,6 +2265,8 @@ export class App {
       );
       renderIf(body, key, () => [filters, ...(events.length ? events.map((e) => this.renderEvent(e)) : [h("div.small.muted", "Nothing of this kind yet.")])]);
       if (atBottom) body.scrollTop = body.scrollHeight;
+    } else if (this.tab === "ask") {
+      renderIf(body, "ask", () => this.renderAsk());
     } else if (this.tab === "blackbox") {
       renderIf(body, `bb:${this.sim.blackbox.length}:${this.sim.blackbox.at(-1)?.id ?? 0}:${this.bbOpen}`, () => this.renderBlackBox());
     } else if (this.tab === "decisions") {
@@ -2572,7 +2627,7 @@ export class App {
       h("p", h("b", "Black box. "), "Every emergency stop, incident and near miss saves a snapshot of what that machine knew and did, including people within sensor range that no sensor had picked up. A clip rewinds the run to 15 s before and replays it through the machine's eye; since the snapshot is part of the deterministic state, the replay reaches the same entry."),
       h("p", h("b", "Rounded turns. "), "Machines drive cell centre to cell centre, which is what safety, reservations and replays use. On screen, each corner of a path is drawn as a short curve and the machine points along it, so turns look like a vehicle's, not a pivot; the drawn position is never more than about a quarter of a cell from the simulated one."),
       h("p", h("b", "Two sites. "), "The site picker switches between the quarry and an open-cut mine with two one-lane ramps. Only the site definition differs (layout, ramps, landmarks, presets and the planner's site facts); the fleet, traffic, safety and AI code is the same. Recordings and share links carry the site."),
-      h("p", h("b", "Shift report. "), "The report is built from numbered facts the simulation logged. Every sentence cites its facts. Claude may write it, but a check removes any sentence that cites nothing or states a number its cited facts don't contain, so it can word things, not invent them."),
+      h("p", h("b", "Shift report. "), "The report is built from numbered facts the simulation logged. Every sentence cites its facts. Claude may write it, but a check removes any sentence that cites nothing or states a number its cited facts don't contain, so it can word things, not invent them. Ask the log works the same way for any question about the run, and its citations rewind the timeline to the moment they describe."),
       h("p", h("b", "Learning from the operator. "), "Every hand-over pairs the engine's answer with the operator's. Where the operator kept agreeing, the Decisions tab suggests a lower hand-over threshold for that kind of decision and how many calls it would have saved; applying it is a recorded command. Decisions about people are never relaxed this way."),
       h("p", h("b", "Fuel and maintenance. "), "Machines burn fuel and run warm. Below a reserve plus one typical job a machine takes no new work and refuels. A hydraulic fault shows as a rising oil temperature: from 85 °C no new work, at 95 °C it is pulled off work with a predicted time to failure and sent to the workshop. Left alone, it fails at 110 °C."),
       h("p", h("b", "Blasting. "), "A declared blast puts up an exclusion zone the planner treats as a hard no-go. Machines inside drop work that keeps them there and drive out; work behind the barrier waits off the ramp. The shot fires after the countdown only if no machine or person is inside, and it is held (then postponed after 3 minutes) otherwise. The all-clear comes 15 s after the shot."),

@@ -330,3 +330,17 @@ ahead; within 4 cells of it the machine drives at weather speed.
   each with a load on board (leftover loads are tipped and don't count), and its
   loader breaking down. Each event is in the log, but the task card doesn't say
   why it is quiet. The fleet is not stuck; the mission finishes.
+
+## 27. Ask the log
+
+The facts sent with a question: the shift report's facts, then the newest notable
+events, decisions (last 40) and black-box entries (last 40), up to 260 facts of
+400 characters each (about 25k tokens at most). Traffic, auction and perception
+events are not included; the journal skips them. The decision model (the fast one)
+answers, at low effort.
+
+- **Default:** one question at a time, no follow-ups (each question is answered on
+  its own). Not tested against the live API in this environment (no key); the
+  request and the fact check are covered by tests.
+- **Questions:** would follow-up questions (a short chat) be worth the extra
+  tokens? Should answers be able to cite the black box clip directly (play it)?

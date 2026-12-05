@@ -113,6 +113,9 @@ confirms the replay reproduced the original state exactly.
   with two one-lane ramps. Run the first preset: loads for the crusher leave by the
   east ramp, spoil loads by the west one, and each ramp's lights show its direction.
   Shows the system isn't tuned to one map.
+- **💬 Ask** after a messy run: "What happened to T2?" Each sentence cites log
+  entries; click one with a time and the timeline rewinds to just before it, so the
+  answer can be checked by watching it happen.
 - **📋 Report** (`r`) at the end: the shift summarised from logged facts, every
   sentence with its sources. Hover a citation for the fact. With a key, Claude's
   version shows how many sentences the fact check removed.

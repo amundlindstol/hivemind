@@ -697,9 +697,13 @@ pre.json {
   display: flex;
   gap: 2px;
   padding: 6px 10px 0;
+  overflow-x: auto;
+  scrollbar-width: none;
   border-bottom: 1px solid var(--line);
 }
 .tabs button {
+  white-space: nowrap;
+  flex: none;
   border: 0;
   background: transparent;
   padding: 6px 10px;
@@ -1047,7 +1051,7 @@ table.grid td.wrap {
   }
 }
 .toolbar {
-  max-width: calc(100% - 330px);
+  max-width: calc(100% - 390px);
 }
 .tools {
   flex-wrap: wrap;
@@ -1657,4 +1661,45 @@ table.grid td.wrap {
 .bb-kind.sensor_fault {
   background: #1f3340;
   color: #6bc4ff;
+}
+.ask-row {
+  display: flex;
+  gap: 8px;
+  margin: 6px 0;
+}
+.ask-input {
+  flex: 1;
+  background: #12161c;
+  border: 1px solid #2c333d;
+  color: inherit;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 13px;
+}
+.ask-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.ask-q {
+  margin-top: 8px;
+  font-weight: 600;
+}
+.ask-answer li {
+  margin: 4px 0;
+  font-size: 13px;
+}
+.cite {
+  background: none;
+  border: none;
+  color: #8ab4ff;
+  padding: 0 1px;
+  cursor: help;
+  font-size: 11px;
+}
+.cite.at {
+  cursor: pointer;
+  text-decoration: underline dotted;
 }

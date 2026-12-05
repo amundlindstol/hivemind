@@ -10,11 +10,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { gzipSync } from "node:zlib";
 import { PlanRequestSchema } from "../src/ai/brief";
-import { UpstreamError, decideWithClaude, explainWithClaude, planWithClaude, reportWithClaude } from "./anthropic";
+import { UpstreamError, askWithClaude, decideWithClaude, explainWithClaude, planWithClaude, reportWithClaude } from "./anthropic";
 import { config } from "./config";
 import { decideWithJev } from "./jev";
 import { RateLimiter } from "./rateLimit";
-import { DecideRequestSchema, ExplainRequestSchema, ReportRequestSchema } from "./schemas";
+import { AskRequestSchema, DecideRequestSchema, ExplainRequestSchema, ReportRequestSchema } from "./schemas";
 
 const DIST = resolve("dist");
 const MIME: Record<string, string> = {
@@ -73,7 +73,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     return;
   }
   if (req.method !== "POST") return send(res, 405, { error: "Method not allowed" });
-  const body = await readJson(req);
+  // Questions to the log carry the whole run's facts.
+  const body = await readJson(req, path === "/api/ask" ? 160_000 : 64_000);
 
   if (path === "/api/plan") {
     const parsed = PlanRequestSchema.safeParse(body);
@@ -113,6 +114,15 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     const gate = limiter.check(clientIp(req));
     if (!gate.ok) return send(res, 429, { error: gate.reason });
     return send(res, 200, await reportWithClaude(parsed.data));
+  }
+
+  if (path === "/api/ask") {
+    const parsed = AskRequestSchema.safeParse(body);
+    if (!parsed.success) return send(res, 400, { error: "Invalid question", issues: parsed.error.issues.slice(0, 5) });
+    if (!config.anthropicKey) return send(res, 503, { error: "Claude is not configured on the server." });
+    const gate = limiter.check(clientIp(req));
+    if (!gate.ok) return send(res, 429, { error: gate.reason });
+    return send(res, 200, await askWithClaude(parsed.data));
   }
 
   send(res, 404, { error: "Not found" });

@@ -126,6 +126,15 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
   from the same facts, and a check drops any sentence that cites nothing or states a
   number its cited facts don't contain (shown as removed). Copy or download it as
   Markdown.
+- **💬 Ask** (tab): questions about the run ("What happened to T2?", "Why was the
+  haul slow?", "What happened around 03:00?"), answered only from what was logged:
+  the report's facts plus the notable events, recent decisions and black-box
+  entries, each numbered and stamped with its time. With a key, Claude answers in
+  short sentences that cite those facts, and the report's fact check drops any that
+  cite nothing or state a number their facts don't contain; it says so when the log
+  doesn't answer the question. Without one, the answer is the log entries that best
+  match the machines, times and topics in the question. Click a citation with a time
+  to rewind the run to just before it.
 - **Learning from the operator** (Decisions tab): every hand-over is a labelled
   example, the engine's answer next to the operator's. Per kind of decision it counts
   agreements and overrides; where the operator kept agreeing, it suggests the

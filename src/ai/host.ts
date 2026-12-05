@@ -16,7 +16,8 @@ import type { DecisionRequest, ProviderName } from "../sim/types";
 import { buildBrief } from "./brief";
 import { type Decision, describeDecisionKind } from "./decisions";
 import { type Explanation, explainOffline } from "./explain";
-import { type ReportSection, type ShiftReport, checkReport, templateReport } from "./report";
+import { type AskAnswer, askFacts, checkAnswer, searchAnswer } from "./ask";
+import { type ReportSection, type ReportSentence, type ShiftReport, checkReport, templateReport } from "./report";
 import { planOffline } from "./offlinePlanner";
 import { decideByRules } from "./providers/rules";
 import { type MissionPlan, makePlanSchema } from "./schema";
@@ -243,6 +244,35 @@ export class AiHost {
       onUpdate({ facts: base.facts, sections: checked.sections, dropped: checked.dropped, source: "llm", costUsd: body.usage?.costUsd ?? 0 });
     } catch (e) {
       onUpdate({ ...base, note: `Claude unavailable (${e instanceof Error ? e.message : String(e)}); showing the template report.` });
+    }
+  }
+
+  // ------------------------------------------------------------------- ask
+
+  /**
+   * A question about the run. The search answer (matching log entries) is immediate;
+   * with Claude, an answer from the same facts replaces it once it passes the fact check.
+   */
+  async ask(question: string, onUpdate: (a: AskAnswer) => void): Promise<void> {
+    const facts = askFacts(this.sim);
+    const base = searchAnswer(question, facts);
+    const useLlm = !!this.health?.claude;
+    onUpdate({ ...base, pending: useLlm });
+    if (!useLlm) return;
+    try {
+      const r = await fetch(`${this.apiBase}/ask`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ question: question.slice(0, 300), facts: facts.map((f) => f.text) }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      const body = (await r.json()) as { answerable?: boolean; sentences?: ReportSentence[]; usage?: UsageInfo; error?: string };
+      if (!r.ok || !body.sentences) throw new Error(body.error ?? `HTTP ${r.status}`);
+      const checked = checkAnswer(question, body.sentences, facts, body.answerable === false);
+      if (!checked.unanswered || body.answerable === false) onUpdate({ ...checked, costUsd: body.usage?.costUsd ?? 0 });
+      else onUpdate({ ...base, dropped: checked.dropped, note: "No sentence of Claude's answer passed the fact check; showing the matching log entries." });
+    } catch (e) {
+      onUpdate({ ...base, note: `Claude unavailable (${e instanceof Error ? e.message : String(e)}); showing the matching log entries.` });
     }
   }
 
