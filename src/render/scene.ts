@@ -9,6 +9,7 @@ import { type Cell, Terrain, cellKey } from "../sim/grid";
 import type { Simulation } from "../sim/simulation";
 import type { Machine, MachineState } from "../sim/types";
 import { type MachineModel, buildCrusher, buildMachineModel, buildPerson, buildWorkshop } from "./models";
+import { roundedLine, roundedPose } from "./smoothing";
 import { type TerrainView, buildBoulders, createTerrain, elevation } from "./terrain";
 
 export interface Layers {
@@ -75,6 +76,8 @@ interface MachineView {
   sensor: THREE.Mesh;
   prev: { x: number; y: number; h: number; alt: number };
   wheelSpin: number;
+  /** Heading as drawn: eases toward the target so leaving a curve never snaps. */
+  shownHeading: number;
   /** A soft spot on the ground under a flying machine, so its position reads from above. */
   groundShadow?: THREE.Mesh;
 }
@@ -376,6 +379,7 @@ export class SceneView {
       sensor,
       prev: { x: m.pos.x, y: m.pos.y, h: m.heading, alt: m.altitude },
       wheelSpin: 0,
+      shownHeading: m.heading,
       groundShadow,
     });
   }
@@ -664,10 +668,23 @@ export class SceneView {
     for (const m of sim.machines) {
       const v = this.machineViews.get(m.id);
       if (!v) continue;
-      const x = v.prev.x + (m.pos.x - v.prev.x) * alpha;
-      const y = v.prev.y + (m.pos.y - v.prev.y) * alpha;
+      let x = v.prev.x + (m.pos.x - v.prev.x) * alpha;
+      let y = v.prev.y + (m.pos.y - v.prev.y) * alpha;
       const dh = Math.atan2(Math.sin(m.heading - v.prev.h), Math.cos(m.heading - v.prev.h));
-      const h = v.prev.h + dh * alpha;
+      let want = v.prev.h + dh * alpha;
+      // Sweep through corners of the path (display only; the simulation stays on the cell centres).
+      if (!m.spec.flies && !m.manual && m.state === "driving" && m.path.length > 2) {
+        const pose = roundedPose(m.path, m.pathIndex, { x, y });
+        if (pose) {
+          x = pose.x;
+          y = pose.y;
+          // Reversing (backing off) keeps the body's own heading.
+          if (Math.cos(pose.heading - want) > 0) want = pose.heading;
+        }
+      }
+      const turn = Math.atan2(Math.sin(want - v.shownHeading), Math.cos(want - v.shownHeading));
+      v.shownHeading += turn * Math.min(1, 1 - Math.exp(-dt * 14));
+      const h = v.shownHeading;
       const root = v.model.root;
       const ground = elevation(x, y);
       if (m.spec.flies) {
@@ -717,14 +734,13 @@ export class SceneView {
         const attr = v.path.geometry.getAttribute("position") as THREE.BufferAttribute;
         const arr = attr.array as Float32Array;
         let n = 0;
-        arr[n++] = x;
-        arr[n++] = ground + 0.12;
-        arr[n++] = y;
-        for (let i = m.pathIndex + 1; i < m.path.length && n < arr.length - 3; i++) {
-          const c = m.path[i]!;
-          arr[n++] = c.x + 0.5;
-          arr[n++] = elevation(c.x + 0.5, c.y + 0.5) + 0.12;
-          arr[n++] = c.y + 0.5;
+        const pts: Array<{ x: number; y: number }> = [{ x, y }];
+        for (let i = m.pathIndex + 1; i < m.path.length && pts.length < 60; i++) pts.push({ x: m.path[i]!.x + 0.5, y: m.path[i]!.y + 0.5 });
+        for (const p of roundedLine(pts)) {
+          if (n >= arr.length - 3) break;
+          arr[n++] = p.x;
+          arr[n++] = elevation(p.x, p.y) + 0.12;
+          arr[n++] = p.y;
         }
         attr.needsUpdate = true;
         v.path.geometry.setDrawRange(0, n / 3);
