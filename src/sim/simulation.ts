@@ -177,6 +177,16 @@ export class Simulation {
     this.pending.push(command);
   }
 
+  /** Commands enqueued but not applied yet (they apply at the current tick). */
+  queued(): readonly Command[] {
+    return this.pending;
+  }
+
+  /** Every command so far, including queued ones, as a timed log: enough to rebuild this exact state. */
+  history(): TimedCommand[] {
+    return [...this.recorded, ...this.pending.map((command) => ({ tick: this.tick, command }))].map((c) => structuredClone(c));
+  }
+
   /** Advance one fixed timestep. */
   step(): void {
     const cmds = this.pending;

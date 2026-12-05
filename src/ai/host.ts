@@ -187,7 +187,11 @@ export class AiHost {
 
   // --------------------------------------------------------------- planner
 
-  async plan(prompt: string): Promise<PlannerTrace> {
+  /**
+   * Plan a mission. With `apply: false` the validated plan is only returned (for the
+   * forecast to compare options); `applyPlan` then sends the chosen one to the fleet.
+   */
+  async plan(prompt: string, opts: { apply?: boolean } = {}): Promise<PlannerTrace> {
     const started = performance.now();
     const trace: PlannerTrace = { prompt, attempts: [], final: null, source: "none", costUsd: 0, latencyMs: 0, missionId: null };
     this.traces.unshift(trace);
@@ -246,13 +250,19 @@ export class AiHost {
     }
 
     trace.latencyMs = Math.round(performance.now() - started);
-    if (trace.final && sim === this.sim) {
-      const missionId = `M${this.missionCounter++}`;
-      trace.missionId = missionId;
-      sim.enqueue({ type: "applyPlan", missionId, prompt, plan: trace.final, source: trace.source === "llm" ? `LLM ${this.health?.plannerModel ?? ""}`.trim() : "offline parser" });
-    }
+    if (trace.final && sim === this.sim && opts.apply !== false) this.applyPlan(trace, trace.final);
     this.emit();
     return trace;
+  }
+
+  /** Send a validated plan (the trace's own, or a variant of it) to the fleet. */
+  applyPlan(trace: PlannerTrace, plan: MissionPlan, note = ""): string {
+    const missionId = `M${this.missionCounter++}`;
+    trace.missionId = missionId;
+    const source = trace.source === "llm" ? `LLM ${this.health?.plannerModel ?? ""}`.trim() : "offline parser";
+    this.sim.enqueue({ type: "applyPlan", missionId, prompt: trace.prompt, plan, source: note ? `${source}, ${note}` : source });
+    this.emit();
+    return missionId;
   }
 
   /** Strict schema + semantic validation. Returns the typed plan if valid. */

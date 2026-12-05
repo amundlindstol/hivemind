@@ -2,17 +2,33 @@
  * The application shell: owns the simulation loop, the AI host, the 3D view
  * and all DOM panels. Panels are refreshed at ~5 Hz; the 3D view every frame.
  */
+import { planOffline } from "../ai/offlinePlanner";
 import { decideByRules } from "../ai/providers/rules";
 import { AiHost, type DecisionEngine, type PlannerMode, type PlannerTrace } from "../ai/host";
+import type { MissionPlan } from "../ai/schema";
 import { Director, type DirectorApi, SHOWCASE } from "../director";
 import { type Recording, downloadJson, makeRecording, parseRecording } from "../recording";
 import { type EyeBox, SceneView, STATE_COLORS } from "../render/scene";
+import {
+  BUDGET,
+  budgetUsed,
+  CHALLENGE_LIMIT_TICKS,
+  CHALLENGE_PROMPT,
+  CHALLENGE_SEED,
+  dueRepairs,
+  SABOTAGE_ICON,
+  type SabotageKind,
+  scoreChallenge,
+} from "../sim/challenge";
 import { fingerprint } from "../sim/fingerprint";
+import { CURVE_STEP, type ForecastResult, type PlanVariant, planVariants, rebuild } from "../sim/fork";
 import type { Cell } from "../sim/grid";
 import { productivity, TIME_GROUPS } from "../sim/productivity";
 import { describeTask, jobTaskId, Simulation } from "../sim/simulation";
-import { DT, type DecisionRequest, type EventKind, type Machine, type SimEvent } from "../sim/types";
+import { DT, type DecisionRequest, type EventKind, type Machine, type SimEvent, type TimedCommand } from "../sim/types";
 import { fmtTime, h, renderIf } from "./dom";
+import { runForecasts } from "./forecastPool";
+import { Timeline } from "./timeline";
 
 type Tool = "select" | "person" | "debris" | "break";
 type Tab = "events" | "decisions" | "productivity" | "about";
@@ -74,6 +90,19 @@ export class App {
   private eventFilter: EventFilter = "all";
   private replay: { rec: Recording; index: number } | null = null;
   private planning = false;
+  /** After a rewind: the old future, replayed as time runs until the user intervenes. */
+  private future: { commands: TimedCommand[]; index: number; end: number; events: SimEvent[]; branchedFrom: number } | null = null;
+  /** Commands the rebuilt sim already holds for its current tick (not an intervention). */
+  private expectQueued = 0;
+  private readonly timeline = new Timeline((tick) => this.seek(tick));
+  private challenge: {
+    startTick: number;
+    baseline: ForecastResult | null;
+    cancel: () => void;
+    /** The run the result card was shown for (tick), so a rewind can end it again. */
+    shownAt: number | null;
+    engineBefore: DecisionEngine;
+  } | null = null;
   private lastPanel = 0;
   private toastTimer = 0;
   private readonly seed: number;
@@ -89,7 +118,14 @@ export class App {
     plannerSeg: h("div.seg"),
     engineSeg: h("div.seg"),
     prompt: h("textarea.prompt", { placeholder: "Tell the site what to do…", maxlength: 600, "aria-label": "Mission for the fleet" }) as HTMLTextAreaElement,
-    sendBtn: h("button.btn.primary", "Plan & run") as HTMLButtonElement,
+    sendBtn: h("button.btn.primary", { title: "Plan and send to the fleet (⌘/Ctrl + Enter)" }, "Plan & run") as HTMLButtonElement,
+    compareBtn: h(
+      "button.btn",
+      { title: "Plan it, then fork the site and play each option to the end before anything moves" },
+      "🔮 Compare options",
+    ) as HTMLButtonElement,
+    forecast: h("div.forecast"),
+    challengeBar: h("div.challenge-bar", { style: { display: "none" } }),
     plannerNote: h("div.small.muted"),
     trace: h("div"),
     tasks: h("div"),
@@ -175,6 +211,7 @@ export class App {
       h(
         "div.group",
         h("button.btn.small", { title: "Scripted tour with captions", on: { click: () => this.startShowcase() } }, "▶ Showcase"),
+        h("button.btn.small", { title: "Try to break the fleet with a sabotage budget", on: { click: () => this.startChallenge() } }, "🎯 Challenge"),
         h("button.btn.small", { title: "Start over with a fresh site", on: { click: () => this.reset() } }, "Reset"),
         h("button.btn.small", { title: "Download this run (replays exactly)", on: { click: () => this.exportRun() } }, "Export"),
         h("button.btn.small", { title: "Replay a downloaded run", on: { click: () => this.importRun() } }, "Replay…"),
@@ -182,6 +219,7 @@ export class App {
     );
 
     el.sendBtn.addEventListener("click", () => void this.submitPrompt());
+    el.compareBtn.addEventListener("click", () => void this.compareOptions());
     el.prompt.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void this.submitPrompt();
       e.stopPropagation();
@@ -193,7 +231,8 @@ export class App {
         "div.section",
         h("h3", "Mission", h("span.right-note.muted.small", "System 2 · slow, deliberate")),
         el.prompt,
-        h("div.row", { style: { marginTop: "8px" } }, el.sendBtn, h("span.small.muted", "⌘/Ctrl + Enter")),
+        h("div.row", { style: { marginTop: "8px" } }, el.sendBtn, el.compareBtn, ),
+        el.forecast,
         chips,
       ),
       h("div.section", h("h3", "Planner trace"), el.plannerNote, el.trace),
@@ -280,7 +319,7 @@ export class App {
       ),
       el.eyeFoot,
     );
-    el.view.append(h("div.toolbar", el.toolBtns, el.toolHint, el.caption), el.layers, el.eye, el.hud, legend, el.operator, el.toast);
+    el.view.append(h("div.toolbar", el.toolBtns, el.toolHint, el.caption, el.challengeBar), el.layers, el.eye, el.hud, legend, el.operator, el.toast);
 
     const tabs: Array<[Tab, string]> = [
       ["events", "Event log"],
@@ -293,7 +332,7 @@ export class App {
       b.dataset.tab = t;
       el.tabs.append(b);
     }
-    const bottom = h("section.bottom", el.tabs, el.tabBody);
+    const bottom = h("section.bottom", this.timeline.el, el.tabs, el.tabBody);
 
     el.root.append(top, left, el.view, right, bottom);
     if (!localStorage.getItem("hivemind.introSeen")) el.view.append(this.buildIntro());
@@ -343,6 +382,162 @@ export class App {
   private togglePause(): void {
     this.paused = !this.paused;
     this.refreshControls();
+  }
+
+  // -------------------------------------------------------------- forecast
+
+  private fc: {
+    trace: PlannerTrace;
+    tick: number;
+    queued: number;
+    variants: PlanVariant[];
+    trucks: number[];
+    results: Array<ForecastResult | null>;
+    cancel: () => void;
+    wasPaused: boolean;
+  } | null = null;
+  /** The forecast behind the running mission, checked when it finishes. */
+  private fcClaim: { missionId: string; label: string; finishTick: number; reported: boolean } | null = null;
+
+  /**
+   * Plan without applying, then fork the site and play every option to the end in
+   * parallel workers. The site is paused meanwhile, so the forecast stays exact.
+   */
+  private async compareOptions(): Promise<void> {
+    const prompt = this.el.prompt.value.trim();
+    if (!prompt || this.planning) return;
+    if (this.replay) return this.toast("Reset to leave replay mode first.");
+    this.closeForecast();
+    const wasPaused = this.paused;
+    this.paused = true;
+    this.refreshControls();
+    this.planning = true;
+    this.el.compareBtn.disabled = this.el.sendBtn.disabled = true;
+    this.el.compareBtn.textContent = "Planning…";
+    let trace: PlannerTrace;
+    try {
+      trace = await this.host.plan(prompt, { apply: false });
+    } finally {
+      this.planning = false;
+      this.el.compareBtn.disabled = this.el.sendBtn.disabled = false;
+      this.el.compareBtn.textContent = "🔮 Compare options";
+      this.refreshPlanner();
+    }
+    if (!trace.final) {
+      this.paused = wasPaused;
+      this.refreshControls();
+      return this.toast("Nothing to compare: the planner trace says why.");
+    }
+    const sim = this.sim;
+    const working = sim.machines.filter((m) => m.kind === "truck" && !m.broken).length;
+    const variants = planVariants(trace.final, Math.max(1, working));
+    const trucksOf = (p: MissionPlan) => {
+      const hauls = p.tasks.filter((t) => t.kind === "haul");
+      return hauls.length ? Math.min(working, Math.max(...hauls.map((t) => t.maxTrucks))) : 0;
+    };
+    const fc = {
+      trace,
+      tick: sim.tick,
+      queued: sim.queued().length,
+      variants,
+      trucks: variants.map((v) => trucksOf(v.plan)),
+      results: variants.map(() => null as ForecastResult | null),
+      cancel: () => {},
+      wasPaused,
+    };
+    this.fc = fc;
+    const handle = runForecasts(sim.seed, sim.history(), sim.tick, variants, 20 * 60 * 10, (i, r) => {
+      if (this.fc !== fc) return;
+      fc.results[i] = r;
+      this.renderForecast();
+    });
+    fc.cancel = handle.cancel;
+    this.renderForecast();
+  }
+
+  private closeForecast(note?: string, resume = true): void {
+    const fc = this.fc;
+    if (!fc) return;
+    fc.cancel();
+    this.fc = null;
+    this.el.forecast.replaceChildren();
+    if (resume) this.paused = fc.wasPaused;
+    this.refreshControls();
+    if (note) this.toast(note);
+  }
+
+  private runVariant(i: number): void {
+    const fc = this.fc;
+    if (!fc) return;
+    const v = fc.variants[i]!;
+    const r = fc.results[i];
+    const missionId = this.host.applyPlan(fc.trace, v.plan, i === 0 ? "" : `option "${v.label}"`);
+    this.fcClaim = r?.finishSeconds != null ? { missionId, label: v.label, finishTick: fc.tick + Math.round(r.finishSeconds / DT), reported: false } : null;
+    this.closeForecast(undefined, false);
+    this.paused = false;
+    this.refreshControls();
+    this.toast(r?.finishSeconds != null ? `Running "${v.label}". Forecast: done at ${fmtTime(fc.tick + Math.round(r.finishSeconds / DT))}.` : `Running "${v.label}".`);
+  }
+
+  private renderForecast(): void {
+    const fc = this.fc;
+    if (!fc) return;
+    const done = fc.results.filter((r): r is ForecastResult => !!r);
+    const finishes = done.map((r) => r.finishSeconds ?? Infinity);
+    const best = Math.min(...finishes);
+    const maxFinish = Math.max(1, ...done.map((r) => r.finishSeconds ?? 0));
+    // Fewest trucks within 5% of the fastest: the efficient choice, if it isn't the fastest itself.
+    let lean = -1;
+    if (done.length === fc.results.length && Number.isFinite(best)) {
+      fc.results.forEach((r, i) => {
+        if (!r?.finishSeconds || r.finishSeconds > best * 1.05) return;
+        if (lean < 0 || fc.trucks[i]! < fc.trucks[lean]!) lean = i;
+      });
+      if (lean >= 0 && fc.results[lean]!.finishSeconds === best) lean = -1;
+    }
+    const nameOf: Record<string, string> = { loader: "loader-bound", traffic: "traffic-bound", trucks: "truck-bound", balanced: "balanced", gathering: "" };
+    const rows = fc.variants.map((v, i) => {
+      const r = fc.results[i];
+      const trucks = fc.trucks[i] ? `${fc.trucks[i]} truck${fc.trucks[i] === 1 ? "" : "s"}` : "";
+      const label = h("div.fc-label", h("b", v.label), i === 0 && trucks ? h("span.muted", ` · ${trucks}`) : null);
+      if (!r) return h("div.fc-row.pending", label, h("div.fc-bar", h("i")), h("div.small.muted", "simulating…"));
+      const fastest = r.finishSeconds !== null && r.finishSeconds === best;
+      const tags = [fastest ? h("span.fc-tag.best", "fastest") : null, i === lean ? h("span.fc-tag.lean", "same time, fewer trucks") : null];
+      const stats = [
+        `${Math.round(r.tonnesPerHour)} t/h`,
+        r.estops ? `${r.estops} e-stop${r.estops === 1 ? "" : "s"}` : "",
+        r.trafficShare > 0.02 ? `${Math.round(r.trafficShare * 100)}% in traffic` : "",
+        nameOf[r.bottleneck] ?? "",
+        r.incidents ? `${r.incidents} INCIDENTS` : "",
+      ].filter(Boolean);
+      return h(
+        `div.fc-row${fastest ? ".best" : ""}`,
+        label,
+        h(
+          "div.fc-bar",
+          h("i", { style: { width: `${r.finishSeconds === null ? 100 : Math.max(4, (r.finishSeconds / maxFinish) * 100)}%` } }),
+          h("span", r.finishSeconds === null ? "not done in 20 min" : `done at ${fmtTime(fc.tick + Math.round(r.finishSeconds / DT))} (+${fmtTime(Math.round(r.finishSeconds / DT))})`),
+        ),
+        h("div.fc-stats.small.muted", stats.join(" · "), ...tags),
+        h("button.btn.small", { on: { click: () => this.runVariant(i) } }, "Run"),
+      );
+    });
+    const exactNote =
+      this.host.engine === "rules"
+        ? "exact as long as nobody intervenes."
+        : "machine decisions in the forecast use the rule engine, so the live run may differ.";
+    this.el.forecast.replaceChildren(
+      h(
+        "div.fc-card",
+        h("div.fc-head", h("b", "🔮 Forecast"), h("span.small.muted", ` forked at ${fmtTime(fc.tick)}, each option played to the end`)),
+        ...rows,
+        h(
+          "div.fc-foot.small.muted",
+          `${done.length}/${fc.variants.length} simulated in parallel. The site is paused meanwhile; ${exactNote}`,
+          h("button.btn.small", { on: { click: () => this.closeForecast() } }, "Cancel"),
+        ),
+      ),
+    );
   }
 
   private setPlannerMode(m: PlannerMode): void {
@@ -528,6 +723,18 @@ export class App {
 
   /** Put a worker, a rock or a breakdown where the user pointed. Returns false if the spot doesn't take it. */
   private applyTool(tool: Exclude<Tool, "select">, cell: Cell | null, machineId: string | null): boolean {
+    if (this.challenge) {
+      const kind: SabotageKind = tool === "person" ? "spawnPerson" : tool === "debris" ? "placeDebris" : "breakMachine";
+      const broken = tool === "break" && machineId && this.sim.machine(machineId)?.broken;
+      if (broken) {
+        this.toast("Maintenance repairs sabotaged machines after a minute. No early repairs in the challenge!");
+        return false;
+      }
+      if (this.challengeLeft()[kind] <= 0) {
+        this.toast(`No ${SABOTAGE_ICON[kind]} left. Rewind on the timeline to spend it differently.`);
+        return false;
+      }
+    }
     switch (tool) {
       case "person":
       case "debris": {
@@ -624,6 +831,11 @@ export class App {
   }
 
   reset(seed = this.seed): void {
+    this.closeForecast(undefined, false);
+    this.fcClaim = null;
+    this.future = null;
+    this.expectQueued = 0;
+    this.endChallenge();
     this.director.stop();
     this.el.caption.style.display = "none";
     this.replay = null;
@@ -697,10 +909,307 @@ export class App {
         return false;
       }
     }
-    if (this.director.active) this.autoOperator();
+    if (this.future) {
+      const f = this.future;
+      if (this.sim.queued().length > this.expectQueued) {
+        // Someone acted (sabotage, an operator answer, a new plan): the old future no longer applies.
+        this.future = null;
+        this.host.replaying = false;
+        this.toast(`New branch from ${fmtTime(this.sim.tick)}. What happened next in the old timeline is gone (Export keeps a run).`);
+      } else {
+        while (f.index < f.commands.length && f.commands[f.index]!.tick <= this.sim.tick) this.sim.enqueue(structuredClone(f.commands[f.index++]!.command));
+        if (f.index >= f.commands.length && this.sim.tick >= f.end) {
+          // Caught up with where the old timeline ended: back to live.
+          this.future = null;
+          this.host.replaying = false;
+        }
+      }
+    }
+    this.expectQueued = 0;
+    // While an old future replays, its operator answers and repairs are already in it.
+    if ((this.director.active || this.challenge) && !this.future) this.autoOperator();
+    if (this.challenge && !this.future) this.autoRepair();
     this.host.pump();
     this.sim.step();
     return true;
+  }
+
+  // ------------------------------------------------------------- challenge
+
+  /**
+   * "Break the fleet": a fixed site and mission, a small sabotage budget, and a score
+   * against the undisturbed run (forecast in a worker at the start, so it's exact).
+   */
+  startChallenge(): void {
+    const engineBefore = this.challenge?.engineBefore ?? this.host.engine;
+    this.reset(CHALLENGE_SEED);
+    // The baseline uses the rule engine; so does the live run, so the comparison is fair and exact.
+    this.setEngine("rules");
+    const { plan } = planOffline(CHALLENGE_PROMPT, this.sim);
+    this.el.prompt.value = CHALLENGE_PROMPT;
+    this.sim.enqueue({ type: "applyPlan", missionId: "C1", prompt: CHALLENGE_PROMPT, plan, source: "offline parser" });
+    const ch = { startTick: this.sim.tick, baseline: null as ForecastResult | null, cancel: () => {}, shownAt: null as number | null, engineBefore };
+    this.challenge = ch;
+    ch.cancel = runForecasts(this.sim.seed, [], 0, [{ label: "undisturbed", plan }], CHALLENGE_LIMIT_TICKS, (_i, r) => {
+      ch.baseline = r;
+      this.refreshChallenge();
+    }).cancel;
+    this.paused = true;
+    this.refreshControls();
+    this.setTool("person");
+    this.refreshChallenge();
+    const card = h(
+      "div.intro.challenge-intro",
+      h(
+        "div.card",
+        h("h1", "🎯 Break the fleet"),
+        h("p", "Four trucks, two loaders and an excavator are hauling 240 t of gravel to the crusher. Your job: disrupt them as much as you can."),
+        h(
+          "ol",
+          h("li", "You have ", h("b", "5 workers 👷, 3 rockfalls 🪨 and 2 breakdowns 🔧"), ". Drag them onto the map (or pick a tool and click)."),
+          h("li", "Points for every second of delay against the undisturbed run, every e-stop, AI decision and operator hand-over."),
+          h("li", h("b", "A safety incident is worth 1000 points"), ": a moving machine within 0.7 cells of a person. If you get one, you found a bug."),
+          h("li", "Maintenance fixes broken machines after a minute. The site operator answers hand-overs. Rewind on the timeline to try something else."),
+        ),
+        h(
+          "div.row",
+          h(
+            "button.btn.primary",
+            {
+              on: {
+                click: () => {
+                  card.remove();
+                  this.paused = false;
+                  this.refreshControls();
+                },
+              },
+            },
+            "Start",
+          ),
+          h("span.small.muted", `Best so far: ${this.bestScore() ?? "none yet"}`),
+        ),
+      ),
+    );
+    this.el.view.append(card);
+  }
+
+  private endChallenge(): void {
+    const ch = this.challenge;
+    if (!ch) return;
+    ch.cancel();
+    this.challenge = null;
+    this.host.engine = ch.engineBefore;
+    this.el.challengeBar.style.display = "none";
+    for (const c of this.el.view.querySelectorAll(".challenge-intro, .challenge-result")) c.remove();
+  }
+
+  private bestScore(): number | null {
+    const v = localStorage.getItem("hivemind.challengeBest");
+    return v ? Number(v) : null;
+  }
+
+  private challengeLeft(): Record<SabotageKind, number> {
+    const used = budgetUsed([...this.sim.recorded, ...this.sim.queued()]);
+    return {
+      spawnPerson: BUDGET.spawnPerson - used.spawnPerson,
+      placeDebris: BUDGET.placeDebris - used.placeDebris,
+      breakMachine: BUDGET.breakMachine - used.breakMachine,
+    };
+  }
+
+  private autoRepair(): void {
+    const broken = new Set(this.sim.machines.filter((m) => m.broken).map((m) => m.id));
+    if (!broken.size) return;
+    for (const id of dueRepairs(this.sim.recorded, broken, this.sim.tick)) {
+      this.sim.enqueue({ type: "repairMachine", machineId: id });
+      this.toast(`Maintenance repaired ${id}.`);
+    }
+  }
+
+  private refreshChallenge(): void {
+    const ch = this.challenge;
+    const bar = this.el.challengeBar;
+    if (!ch) return;
+    bar.style.display = "";
+    const sim = this.sim;
+    const left = this.challengeLeft();
+    const m = sim.metrics;
+    let pace = "baseline: simulating…";
+    if (ch.baseline) {
+      const i = Math.min(ch.baseline.curve.length - 1, Math.floor((sim.tick - ch.startTick) / CURVE_STEP));
+      const behind = Math.max(0, Math.round(ch.baseline.curve[Math.max(0, i)]! - m.tonnesDelivered));
+      pace = behind > 0 ? `${behind} t behind the undisturbed run` : "on pace with the undisturbed run";
+    }
+    const key = JSON.stringify([left, pace, m.estops, m.decisions, m.operatorCalls, m.incidents]);
+    renderIf(bar as HTMLElement & { _key?: string }, key, () => [
+      h(
+        "div.cb-row",
+        h("b", "🎯 Challenge"),
+        ...(Object.keys(BUDGET) as SabotageKind[]).map((k) => h(`span.cb-budget${left[k] <= 0 ? ".out" : ""}`, `${SABOTAGE_ICON[k]} ${left[k]}`)),
+        h("button.btn.small", { on: { click: () => this.finishChallenge(true) } }, "Finish"),
+      ),
+      h(
+        "div.small.muted",
+        `${pace} · ${m.estops} e-stops · ${m.decisions} decisions · ${m.operatorCalls} hand-overs · `,
+        h(m.incidents ? "b.bad" : "span", `${m.incidents} incidents`),
+      ),
+    ]);
+    const mission = sim.mission;
+    const over = (mission?.id === "C1" && mission.doneTick !== null) || sim.tick - ch.startTick >= CHALLENGE_LIMIT_TICKS;
+    if (over && ch.shownAt === null) this.finishChallenge(false);
+  }
+
+  /** Score the run and show the result card. `early`: the player stopped before the mission ended. */
+  private finishChallenge(early: boolean): void {
+    const ch = this.challenge;
+    if (!ch) return;
+    if (!ch.baseline) return this.toast("Still simulating the undisturbed run. One moment…");
+    const sim = this.sim;
+    ch.shownAt = sim.tick;
+    this.paused = true;
+    this.refreshControls();
+    const done = sim.mission?.doneTick ?? null;
+    const baselineSeconds = ch.baseline.finishSeconds ?? CHALLENGE_LIMIT_TICKS * DT;
+    const s = scoreChallenge(sim.metrics, early && done === null ? sim.tick : done, ch.startTick, baselineSeconds);
+    const best = this.bestScore();
+    const record = best === null || s.score > best;
+    if (record) localStorage.setItem("hivemind.challengeBest", String(s.score));
+    const m = sim.metrics;
+    const title = m.incidents ? "🚨 You found a safety bug" : "🛡️ The fleet held";
+    const summary = m.incidents
+      ? `A moving machine got within 0.7 cells of a person ${m.incidents === 1 ? "once" : `${m.incidents} times`}. Export the run (it replays exactly) and it becomes a regression test.`
+      : `0 safety incidents. ${
+          done !== null
+            ? `The mission finished at ${fmtTime(done)}; undisturbed it takes ${fmtTime(Math.round(baselineSeconds / DT))}, so you cost it ${fmtTime(Math.round(s.delaySeconds / DT))}.`
+            : `You stopped at ${fmtTime(sim.tick)} with ${m.tonnesDelivered.toFixed(0)} of 240 t delivered.`
+        }`;
+    const card = h(
+      "div.intro.challenge-result",
+      h(
+        "div.card",
+        h("h1", title),
+        h("p", summary),
+        h("table.grid.score", ...s.lines.map(([label, pts]) => h("tr", h("td", label), h("td.num", `${pts}`))), h("tr.total", h("td", "Score"), h("td.num", `${s.score}`))),
+        h("p.small.muted", record ? "A new personal best on this browser." : `Your best: ${best}.`),
+        h(
+          "div.row",
+          h("button.btn.primary", { on: { click: () => this.startChallenge() } }, "Try again"),
+          h(
+            "button.btn",
+            {
+              on: {
+                click: () => {
+                  card.remove();
+                  this.toast("Drag the timeline back to any moment and try another move. The challenge carries on.");
+                },
+              },
+            },
+            "Rewind and retry",
+          ),
+          h("button.btn", { on: { click: () => this.exportRun() } }, "Export run"),
+          h("button.btn", { on: { click: () => this.reset() } }, "Leave"),
+        ),
+      ),
+    );
+    for (const c of this.el.view.querySelectorAll(".challenge-result")) c.remove();
+    this.el.view.append(card);
+  }
+
+  // ---------------------------------------------------------------- rewind
+
+  /**
+   * Rewind (or jump ahead within a known timeline) by rebuilding the state from the
+   * command log. Playing on replays what happened; any intervention starts a branch.
+   */
+  seek(tick: number): void {
+    if (this.planning) return this.toast("Wait for the planner to finish first.");
+    tick = Math.max(0, Math.round(tick));
+    this.closeForecast(undefined, false);
+    if (this.director.active) {
+      this.director.stop();
+      this.el.caption.style.display = "none";
+    }
+    const old = this.sim;
+    let commands: TimedCommand[];
+    let end: number;
+    if (this.replay) {
+      commands = this.replay.rec.commands;
+      end = this.replay.rec.endTick;
+    } else {
+      const rest = this.future ? this.future.commands.slice(this.future.index) : [];
+      commands = [...old.history(), ...rest];
+      end = Math.max(old.tick, this.future?.end ?? 0);
+    }
+    tick = Math.min(tick, end);
+    const ghost = [...old.events, ...(this.future?.events ?? []).filter((e) => e.tick > old.tick)];
+    this.toast(`Rebuilding ${fmtTime(tick)} from ${commands.length} commands…`);
+    // Let the toast paint before the (synchronous) rebuild.
+    setTimeout(() => {
+      const t0 = performance.now();
+      const sim = rebuild(old.seed, commands, tick);
+      this.expectQueued = sim.queued().length;
+      if (this.replay) {
+        this.replay.index = commands.findIndex((c) => c.tick > tick);
+        if (this.replay.index < 0) this.replay.index = commands.length;
+      } else {
+        const later = commands.filter((c) => c.tick > tick);
+        this.future =
+          end > tick
+            ? { commands: later, index: 0, end, events: ghost.filter((e) => e.tick >= tick), branchedFrom: tick }
+            : null;
+        this.host.replaying = !!this.future;
+      }
+      this.swapSim(sim);
+      if (this.challenge) {
+        this.challenge.shownAt = null;
+        for (const c of this.el.view.querySelectorAll(".challenge-result")) c.remove();
+      }
+      this.paused = true;
+      this.refreshControls();
+      const ms = Math.round(performance.now() - t0);
+      this.toast(
+        this.future
+          ? `Back at ${fmtTime(tick)} (rebuilt in ${ms} ms). Play to replay what happened, or change something to branch.`
+          : `At ${fmtTime(tick)} (rebuilt in ${ms} ms).`,
+      );
+    }, 30);
+  }
+
+  /** Put a rebuilt simulation in place without forgetting the session (traces, settings). */
+  private swapSim(sim: Simulation): void {
+    const selected = this.view.selected;
+    this.sim = sim;
+    this.host.attach(sim);
+    this.view.setSimulation(sim);
+    this.view.selected = selected && sim.machine(selected) ? selected : null;
+    this.firstDelivery.clear();
+    this.acc = 0;
+    (this.el.tabBody as HTMLElement & { _key?: string })._key = "";
+    this.refreshAll();
+  }
+
+  private refreshTimeline(): void {
+    const sim = this.sim;
+    const f = this.future;
+    const rec = this.replay?.rec;
+    const commands = sim.recorded;
+    this.timeline.update({
+      now: sim.tick,
+      end: Math.max(sim.tick, f?.end ?? 0, rec?.endTick ?? 0),
+      events: sim.events,
+      ghostEvents: f?.events.filter((e) => e.tick > sim.tick) ?? [],
+      commands,
+      ghostCommands: f ? f.commands.slice(f.index) : rec ? rec.commands.slice(this.replay!.index) : [],
+    });
+    this.timeline.setInfo(
+      rec
+        ? "Replay: drag to scrub"
+        : f
+          ? `Rewound: replaying the old timeline (${fmtTime(f.end)}). Act to branch.`
+          : sim.tick > 0
+            ? "Click to rewind"
+            : "",
+    );
   }
 
   /**
@@ -764,7 +1273,7 @@ export class App {
       const rules = decideByRules(req);
       const choice = rules.choice !== "request_operator" ? rules.choice : req.options.find((o) => o !== "request_operator" && o !== "wait") ?? req.options[0]!;
       this.host.operatorAnswer(req, choice);
-      this.toast(`Showcase operator answered ${req.machineId}: ${choice.replace(/_/g, " ")}.`);
+      this.toast(`${this.challenge ? "Site" : "Showcase"} operator answered ${req.machineId}: ${choice.replace(/_/g, " ")}.`);
     }
   }
 
@@ -779,6 +1288,22 @@ export class App {
   }
 
   private refreshLive(): void {
+    this.refreshTimeline();
+    this.refreshChallenge();
+    if (this.fc && (this.sim.tick !== this.fc.tick || this.sim.queued().length !== this.fc.queued)) {
+      this.closeForecast("The site moved on, so the forecast was closed.", false);
+    }
+    const claim = this.fcClaim;
+    const mission = this.sim.mission;
+    if (claim && !claim.reported && mission?.id === claim.missionId && mission.doneTick !== null) {
+      claim.reported = true;
+      const off = mission.doneTick - claim.finishTick;
+      this.toast(
+        off === 0
+          ? `Mission done at ${fmtTime(mission.doneTick)}, exactly as forecast.`
+          : `Mission done at ${fmtTime(mission.doneTick)}; the forecast said ${fmtTime(claim.finishTick)} (${off > 0 ? "+" : "−"}${fmtTime(Math.abs(off))}: the site changed after it was made).`,
+      );
+    }
     this.el.clock.textContent = fmtTime(this.sim.tick);
     this.el.modeBadge.className = `badge ${this.replay ? "replay" : "live"}`;
     this.el.modeBadge.textContent = this.replay ? "REPLAY" : this.director.active ? "LIVE · SHOWCASE" : "LIVE";
@@ -877,7 +1402,8 @@ export class App {
       }
     }
     const m = sim.mission;
-    this.el.missionTitle.textContent = m ? `${m.id} · ${m.plan.summary}${m.doneTick !== null ? ` · finished at ${fmtTime(m.doneTick)}` : ""}` : "";
+    const claim = this.fcClaim && m?.id === this.fcClaim.missionId && m.doneTick === null ? ` · forecast: done at ${fmtTime(this.fcClaim.finishTick)}` : "";
+    this.el.missionTitle.textContent = m ? `${m.id} · ${m.plan.summary}${m.doneTick !== null ? ` · finished at ${fmtTime(m.doneTick)}` : ""}${claim}` : "";
     // Rough ETA: the delivery rate measured from the first delivery on (the first trip carries the start-up lag),
     // bucketed to 10 s so the panel doesn't re-render every tick.
     const eta = (t: (typeof sim.tasks)[number]): string => {
@@ -1063,7 +1589,13 @@ export class App {
   }
 
   private renderEvent(e: SimEvent): HTMLElement {
-    return h("div.event", { title: e.text }, h("span.t", fmtTime(e.tick)), h(`span.k.k-${e.kind}`, e.kind), e.text);
+    return h(
+      "div.event.seekable",
+      { title: `${e.text}\nClick to rewind to just before this.`, on: { click: () => this.seek(Math.max(0, e.tick - 20)) } },
+      h("span.t", fmtTime(e.tick)),
+      h(`span.k.k-${e.kind}`, e.kind),
+      e.text,
+    );
   }
 
   private renderDecisions(): Node[] {
@@ -1114,6 +1646,7 @@ export class App {
       h("p", h("b", "Two speeds of thinking. "), "The mission planner (System 2) is an LLM that outputs a typed task graph via structured outputs. A strict schema plus a semantic validator (routes, capacities, materials, dependencies) rejects bad plans and feeds the errors back for repair. Per-machine decisions (System 1) are small typed questions answered by a rule engine, Claude, or a dedicated decision model like Jev, each with a confidence. Below a threshold the question goes to a remote operator."),
       h("p", h("b", "No AI in the control loop. "), "Work is allocated by a contract-net auction, paths by A* on the fleet's shared map, traffic by cell reservations and one-lane corridor locks with deadlock breaking. A deterministic safety layer stops machines near perceived people and always overrides."),
       h("p", h("b", "Honest perception. "), "Machines never read ground truth for dynamic things. Sensors have range, field of view, occlusion, noise, misclassification and ghosts; detections from every machine (and the drone) are fused into shared tracks. The machine's-eye view (E) shows one machine's raw detections next to the truth."),
+      h("p", h("b", "Forking the future. "), "A run is a pure function of its seed and timed commands, so any moment can be rebuilt and played forward. 🔮 Compare options forks the site and plays each plan variant to the end in parallel workers before anything moves; the timeline rewinds to any moment and replays it exactly until you change something. The challenge scores your sabotage against the undisturbed run, forecast the same way."),
       h("p", h("b", "Deterministic and replayable. "), "The simulation is a pure function of (seed, timed commands). Plans and decisions enter as commands, so every run can be exported and replayed exactly without calling a model again."),
     );
   }

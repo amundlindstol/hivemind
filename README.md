@@ -82,6 +82,20 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
 - **Breakdown tool:** break a truck mid-trip; its work goes back to the auction.
   Break the excavator during a clear task and the task says it's stalled until you
   repair it.
+- **🔮 Compare options:** type a mission and press it instead of *Plan & run*. The
+  planner's validated plan and variants of it (other truck counts, hauls in
+  parallel) are each played to the end on a fork of the live site, in parallel Web
+  Workers, while the site waits. Pick one and the app tells you at the end whether
+  it finished when forecast. With the rule engine deciding and nobody intervening,
+  it finishes on exactly the forecast tick.
+- **Timeline (rewind):** click or drag the bar under the map, or click any event in
+  the log, to go back to that moment. The state is rebuilt from the command log.
+  Press play and what happened replays exactly (the old future is the hatched part).
+  Change anything and you start a new branch.
+- **🎯 Challenge:** try to break the fleet with 5 workers, 3 rockfalls and 2
+  breakdowns. You score points for delay against the undisturbed run (forecast at the
+  start), e-stops, decisions and hand-overs; a safety incident is worth 1000 because it
+  means you found a bug. Rewinding is allowed; the budget is counted per timeline.
 - **Machine's eye** (key `e`): click a machine and see what it sees. A camera on
   its cab (the drone looks straight down) shows the scene, with its last scan drawn
   on top: each detection with class and confidence where the sensor placed it, and
@@ -126,6 +140,8 @@ src/sim/         deterministic simulation (no DOM, runs in Node)
   simulation.ts    the fleet: commands → perception → tasks → auction → motion → safety
   traffic.ts       cell reservations, one-lane corridors
   perception.ts    sensors, track fusion, shared known map
+  fork.ts          rebuild any moment from the command log; forecasts
+  challenge.ts     sabotage budget and scoring
   pathfinding.ts   A* (octile, no corner cutting)
   productivity.ts  throughput, time shares, bottleneck verdict
   site.ts          the quarry layout

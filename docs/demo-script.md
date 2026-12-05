@@ -67,6 +67,14 @@ Drag a 🪨 onto the north road, then drop the 🔧 on a truck.
 Answer a pink operator card if one appears. Break the excavator too and point at
 the task note: `stalled: no working excavator`. Repair it.
 
+## 2:40 Rewind (10 s)
+
+Click an event in the log, say the first e-stop, or drag the timeline back.
+
+> "The state is rebuilt from the command log in a few hundred milliseconds. Play, and
+> the same thing happens again. Drop a rock this time instead, and you're on a new
+> branch: a what-if on the real run."
+
 ## 2:50 Replay (10 s)
 
 Press **Export**, then **Replay…** and pick the downloaded file. At the end the app
@@ -77,6 +85,12 @@ confirms the replay reproduced the original state exactly.
 > becomes a test case."
 
 ## If there's time
+
+- **🔮 Compare options** before running a haul: four futures of the same site,
+  simulated to the end in parallel. Run the fastest; the app confirms at the end that
+  it finished exactly when forecast.
+- **🎯 Challenge:** hand the mouse to the person watching. 5 workers, 3 rockfalls,
+  2 breakdowns, and the scoreboard. The fleet should hold: 0 incidents.
 
 - **Productivity tab:** tonnes per hour and where each machine's time went. Run
   the same haul with 2 and with 4 trucks: the verdict moves from truck-bound to

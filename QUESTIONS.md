@@ -111,3 +111,29 @@ other trucks hold off the ramp. Nothing else happens until you repair it.
 - **Default:** keep it a human call (Breakdown tool → repair).
 - **Question:** worth modelling recovery (another machine tows it off the route,
   slowly), or raising it as an operator card instead of a task note?
+
+## 11. Forecasts assume the rule engine
+
+🔮 Compare options and the challenge baseline play the future with the rule engine
+deciding and a simulated operator answering after 3 s. That makes them exact when
+the live engine is the rule engine, and an estimate when it's Claude or Jev (the
+panel says so).
+
+- **Default:** keep it. Calling an LLM for every decision in four parallel futures
+  would be slow and cost money for an estimate.
+- **Question:** worth an option to forecast with the live engine anyway, accepting
+  the cost and latency?
+
+## 12. Challenge scoring
+
+1 point per second of delay, 10 per e-stop, 5 per AI decision, 20 per operator
+hand-over, 1000 per safety incident. People can't be dropped within 1.5 cells of a
+machine (they walk in; they don't appear underneath one). Maintenance repairs a
+sabotaged machine after a minute so a run always finishes. In 126 drops 1–3 cells in
+front of moving trucks the fleet had 0 incidents.
+
+- **Default:** as above, personal best kept in the browser.
+- **Question:** is the 1.5-cell drop rule too generous to the fleet for a demo whose
+  point is that it's safe? Without it you could create unavoidable collisions,
+  which says nothing about the autonomy.
+
