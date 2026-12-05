@@ -1259,6 +1259,32 @@ export class Simulation {
     this.log("task", `${pile.def.name} is exhausted.`);
   }
 
+  /**
+   * The chosen work spot can turn out blocked (more debris found on it, say). Move it
+   * to another neighbour of the debris the excavator can reach, if there is one.
+   */
+  private moveWorkSpot(m: Machine, target: ClearTargetState): boolean {
+    const keys = new Set(target.def.cells.map((c) => cellKey(c.x, c.y)));
+    let best: Cell | null = null;
+    let bestCost = Infinity;
+    for (const c of target.def.cells)
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dx = -1; dx <= 1; dx++) {
+          const s = { x: c.x + dx, y: c.y + dy };
+          const k = cellKey(s.x, s.y);
+          if (keys.has(k) || !this.world.believedPassable(s.x, s.y) || this.noGoHas(k)) continue;
+          const cost = this.cost(m.cell, s);
+          if (cost < bestCost || (cost === bestCost && best && (s.y < best.y || (s.y === best.y && s.x < best.x)))) {
+            best = s;
+            bestCost = cost;
+          }
+        }
+    if (!best || !Number.isFinite(bestCost) || (best.x === target.def.workSpot.x && best.y === target.def.workSpot.y)) return false;
+    target.def.workSpot = best;
+    this.log("task", `${m.name} can't reach the work spot for ${target.def.name}; working from (${best.x},${best.y}) instead.`, m.id);
+    return true;
+  }
+
   private runClear(m: Machine, job: Extract<Job, { type: "clear" }>): boolean {
     const target = this.clearTarget(job.targetId);
     if (!target || target.cleared) {
@@ -1271,6 +1297,8 @@ export class Simulation {
         job.phase = "digging";
         m.thought = `Digging out ${target.def.name}.`;
         this.log("task", `${m.name} started clearing ${target.def.name}.`, m.id);
+      } else if (r === "nopath" && this.moveWorkSpot(m, target)) {
+        m.thought = `Work spot for ${target.def.name} is cut off; working from (${target.def.workSpot.x},${target.def.workSpot.y}) instead.`;
       } else if (r === "nopath") {
         m.thought = `Cannot reach ${target.def.name}; waiting for a route.`;
         const t = this.task(job.taskId);

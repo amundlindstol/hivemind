@@ -6,7 +6,7 @@ import { validatePlan } from "../src/ai/validator";
 import { makeRecording, parseRecording } from "../src/recording";
 import { fingerprint } from "../src/sim/fingerprint";
 import { rebuild } from "../src/sim/fork";
-import { runUntilMissionDone } from "../src/sim/headless";
+import { runHeadless, runUntilMissionDone } from "../src/sim/headless";
 import { SITE_IDS, buildSite } from "../src/sim/site";
 import { Simulation } from "../src/sim/simulation";
 
@@ -85,5 +85,29 @@ describe("sites", () => {
     expect(rec.site).toBe("mine");
     expect(fingerprint(rebuild(rec.seed, rec.commands, rec.endTick, rec.site))).toBe(rec.endHash);
     expect(() => parseRecording({ ...rec, site: "moon" })).toThrow(/Unknown site/);
+  });
+});
+
+describe("clearing debris", () => {
+  it("moves the excavator's work spot when more debris turns up on it", () => {
+    const sim = new Simulation({ seed: 2, site: "mine" });
+    const prompt = "Haul 120 t of gravel from pile A to the crusher, then park.";
+    sim.enqueue({ type: "applyPlan", missionId: "m1", prompt, plan: planOffline(prompt, sim).plan, source: "offline" });
+    // Debris on pile A's truck spot: the fleet asks the excavator to clear it.
+    sim.enqueue({ type: "placeDebris", cell: { x: 11, y: 10 } });
+    let dropped = false;
+    for (let i = 0; i < 12000 && sim.mission?.doneTick == null; i++) {
+      runHeadless(sim, 1);
+      const t = sim.clearTargets.find((c) => c.dynamic);
+      if (t && !dropped) {
+        // A second rock lands right where the excavator was going to stand.
+        dropped = true;
+        sim.enqueue({ type: "placeDebris", cell: { ...t.def.workSpot } });
+      }
+    }
+    expect(dropped).toBe(true);
+    expect(sim.events.some((e) => /can't reach the work spot/.test(e.text))).toBe(true);
+    expect(sim.clearTargets.find((c) => c.dynamic)?.cleared).toBe(true);
+    expect(sim.mission?.doneTick).not.toBeNull();
   });
 });
