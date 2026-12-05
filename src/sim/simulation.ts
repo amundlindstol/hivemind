@@ -34,7 +34,8 @@ import {
   type MaterialKind,
   type PileDef,
   type SiteDef,
-  buildQuarrySite,
+  buildSite,
+  type SiteId,
   rectContains,
 } from "./site";
 import { TrafficController } from "./traffic";
@@ -65,6 +66,8 @@ export interface SimOptions {
   perception?: PerceptionConfig;
   /** Decisions below this confidence are handed to the remote operator. */
   operatorThreshold?: number;
+  /** Which demo site to run on (default: the quarry). */
+  site?: SiteId;
 }
 
 export interface PileState {
@@ -162,7 +165,7 @@ export class Simulation {
     this.seed = opts.seed ?? 42;
     this.operatorThreshold = opts.operatorThreshold ?? 0.55;
     this.rng = new Rng(this.seed);
-    this.site = buildQuarrySite();
+    this.site = buildSite(opts.site ?? "quarry");
     this.truth = this.site.grid.clone();
     this.world = new WorldModel(this.truth, opts.perception ?? DEFAULT_PERCEPTION);
     this.traffic = new TrafficController(this.site.corridors);
@@ -181,7 +184,7 @@ export class Simulation {
     const fleet = opts.fleet ?? DEFAULT_FLEET;
     const groundSpots = [...this.site.parking];
     this.machines = fleet.map((entry) => {
-      const home = entry.kind === "drone" ? { x: 10, y: 24 } : (groundSpots.shift() ?? { x: 2, y: 30 });
+      const home = entry.kind === "drone" ? { ...this.site.droneHome } : (groundSpots.shift() ?? { x: 2, y: 30 });
       const m = createMachine(entry, home);
       if (!m.spec.flies) this.traffic.tryReserve(m.id, m.cell);
       return m;
@@ -915,7 +918,7 @@ export class Simulation {
       }
     }
     for (const id of [...piles].sort()) pts.push(this.pile(id)!.def.truckSpot);
-    pts.push({ x: 9, y: 15 }); // the ramp
+    pts.push(...this.site.patrolPoints); // the ramps
     for (const id of [...dumps].sort()) pts.push(this.dump(id)!.def.dumpSpot);
     if (pts.length < 2) pts.push({ x: 24, y: 20 }, { x: 10, y: 6 });
     return pts.map(cellCenter);
@@ -2368,16 +2371,16 @@ export class Simulation {
     }
     if (w) return;
     // Start at the first waypoint nobody is near.
-    const start = WATER_ROUTE.findIndex((p) => this.machines.every((m) => m.spec.flies || Math.hypot(m.pos.x - p.x, m.pos.y - p.y) > 1.6) && this.people.every((q) => Math.hypot(q.pos.x - p.x, q.pos.y - p.y) > 1.6));
+    const start = this.site.waterRoute.findIndex((p) => this.machines.every((m) => m.spec.flies || Math.hypot(m.pos.x - p.x, m.pos.y - p.y) > 1.6) && this.people.every((q) => Math.hypot(q.pos.x - p.x, q.pos.y - p.y) > 1.6));
     if (start < 0) {
       this.log("warning", "No clear spot on the main road for the water truck right now.");
       return;
     }
-    const p = WATER_ROUTE[start]!;
-    const next = WATER_ROUTE[(start + 1) % WATER_ROUTE.length]!;
+    const p = this.site.waterRoute[start]!;
+    const next = this.site.waterRoute[(start + 1) % this.site.waterRoute.length]!;
     const m = createMachine({ id: "W1", name: "Water truck (manned)", kind: "water" }, { x: Math.floor(p.x), y: Math.floor(p.y) });
     m.heading = Math.atan2(next.y - p.y, next.x - p.x);
-    m.manual = { by: "driver", throttle: 1, steer: 0, wp: (start + 1) % WATER_ROUTE.length, blocked: null, stuckTicks: 0 };
+    m.manual = { by: "driver", throttle: 1, steer: 0, wp: (start + 1) % this.site.waterRoute.length, blocked: null, stuckTicks: 0 };
     m.state = "manual";
     m.thought = "Wetting the haul road against dust. I drive myself; the fleet only sees my GPS.";
     this.machines.push(m);
@@ -2434,10 +2437,10 @@ export class Simulation {
     m.state = "manual";
     let throttle = c.throttle;
     if (c.by === "driver") {
-      const wp = WATER_ROUTE[c.wp]!;
+      const wp = this.site.waterRoute[c.wp]!;
       const dx = wp.x - m.pos.x;
       const dy = wp.y - m.pos.y;
-      if (Math.hypot(dx, dy) < 0.35) c.wp = (c.wp + 1) % WATER_ROUTE.length;
+      if (Math.hypot(dx, dy) < 0.35) c.wp = (c.wp + 1) % this.site.waterRoute.length;
       const want = Math.atan2(dy, dx);
       const diff = wrapAngle(want - m.heading);
       m.heading = wrapAngle(m.heading + Math.max(-1.6 * DT, Math.min(1.6 * DT, diff)));
@@ -3067,16 +3070,6 @@ export class Simulation {
 }
 
 // ------------------------------------------------------------------ helpers
-
-/** The water truck's loop: east along the south lane of the main road, back along the north lane. */
-const WATER_ROUTE: Vec2[] = [
-  { x: 12.5, y: 21.5 },
-  { x: 24.5, y: 21.5 },
-  { x: 36.5, y: 21.5 },
-  { x: 36.5, y: 20.5 },
-  { x: 24.5, y: 20.5 },
-  { x: 12.5, y: 20.5 },
-];
 
 /** Hydraulic oil thresholds, °C: no new work, pulled off work, failure. */
 export const HYD_WATCH = 85;

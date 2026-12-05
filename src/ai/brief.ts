@@ -6,12 +6,15 @@
  */
 import { z } from "zod";
 import type { Simulation } from "../sim/simulation";
+import { SITE_IDS } from "../sim/site";
 
 const Id = z.string().max(40);
 const Short = z.string().max(120);
 
 export const SiteBriefSchema = z.object({
   site: Short,
+  /** Which demo layout, so the server can add its fixed site facts (absent: the quarry). */
+  layout: z.enum(SITE_IDS as [string, ...string[]]).optional(),
   piles: z.array(z.object({ id: Id, name: Short, material: Id, tonnes: z.number().min(0).max(100000) })).max(10),
   dumps: z.array(z.object({ id: Id, name: Short, accepts: z.array(Id).max(5) })).max(10),
   zones: z.array(z.object({ id: Id, name: Short })).max(20),
@@ -43,6 +46,7 @@ export function buildBrief(sim: Simulation): SiteBrief {
   for (const [k] of sim.world.debrisCells) hazards.push(`debris at (${k % 4096},${Math.floor(k / 4096)})`);
   return {
     site: sim.site.name,
+    layout: sim.site.id,
     piles: sim.piles.map((p) => ({ id: p.def.id, name: p.def.name, material: p.def.material, tonnes: Math.round(p.tonnes) })),
     dumps: sim.dumps.map((d) => ({ id: d.def.id, name: d.def.name, accepts: [...d.def.accepts] })),
     zones: sim.site.zones.map((z) => ({ id: z.id, name: z.name })),

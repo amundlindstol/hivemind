@@ -5,7 +5,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { CSS2DObject, CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
-import { type Cell, cellKey } from "../sim/grid";
+import { type Cell, Terrain, cellKey } from "../sim/grid";
 import type { Simulation } from "../sim/simulation";
 import type { Machine, MachineState } from "../sim/types";
 import { type MachineModel, buildCrusher, buildMachineModel, buildPerson, buildWorkshop } from "./models";
@@ -216,21 +216,38 @@ export class SceneView {
     this.terrain = createTerrain(sim);
     this.scene.add(this.terrain.mesh);
 
-    // Water surface.
-    const water = new THREE.Mesh(
-      new THREE.PlaneGeometry(10, 6),
-      new THREE.MeshStandardMaterial({ color: 0x2f5566, transparent: true, opacity: 0.88, roughness: 0.25, metalness: 0.1 }),
-    );
-    water.rotation.x = -Math.PI / 2;
-    water.position.set(26.5, -0.25, 14);
-    this.overlay.add(water);
+    // Water surface over the pond's cells.
+    const wet: Array<{ x: number; y: number }> = [];
+    for (let y = 0; y < sim.truth.height; y++) for (let x = 0; x < sim.truth.width; x++) if (sim.truth.get(x, y) === Terrain.Water) wet.push({ x, y });
+    if (wet.length) {
+      const wx0 = Math.min(...wet.map((c) => c.x));
+      const wx1 = Math.max(...wet.map((c) => c.x)) + 1;
+      const wy0 = Math.min(...wet.map((c) => c.y));
+      const wy1 = Math.max(...wet.map((c) => c.y)) + 1;
+      const water = new THREE.Mesh(
+        new THREE.PlaneGeometry(wx1 - wx0 + 1, wy1 - wy0),
+        new THREE.MeshStandardMaterial({ color: 0x2f5566, transparent: true, opacity: 0.88, roughness: 0.25, metalness: 0.1 }),
+      );
+      water.rotation.x = -Math.PI / 2;
+      water.position.set((wx0 + wx1) / 2, -0.25, (wy0 + wy1) / 2);
+      this.overlay.add(water);
+    }
 
     // Structures.
-    const crusher = buildCrusher();
-    crusher.position.set(43, 0, 12.5);
-    this.overlay.add(crusher);
+    const centre = (cells: Array<{ x: number; y: number }>) => ({
+      x: (Math.min(...cells.map((c) => c.x)) + Math.max(...cells.map((c) => c.x)) + 1) / 2,
+      z: (Math.min(...cells.map((c) => c.y)) + Math.max(...cells.map((c) => c.y)) + 1) / 2,
+    });
+    const crusherDef = sim.site.dumps.find((d) => d.id === "crusher");
+    if (crusherDef) {
+      const c = centre(crusherDef.cells);
+      const crusher = buildCrusher();
+      crusher.position.set(c.x, 0, c.z);
+      this.overlay.add(crusher);
+    }
+    const ws = sim.site.look.workshop;
     const workshop = buildWorkshop();
-    workshop.position.set(16, 0, 28);
+    workshop.position.set((ws.x0 + ws.x1 + 1) / 2, 0, (ws.y0 + ws.y1 + 1) / 2);
     this.overlay.add(workshop);
     // Fuel bay: a canopy over the pumps at the end of the spur.
     if (sim.site.fuelBay.length) {
@@ -258,15 +275,19 @@ export class SceneView {
       this.overlay.add(bay);
       this.addTextLabel("Fuel", cx, elevation(cx, cz) + 1.9, cz - 0.5, "site-label");
     }
-    const spoil = new THREE.Mesh(
-      new THREE.ConeGeometry(2.4, 1.6, 9),
-      new THREE.MeshStandardMaterial({ color: 0x7a6650, flatShading: true, roughness: 1 }),
-    );
-    spoil.position.set(45.3, 0.8, 28);
-    spoil.scale.set(1, 1, 1.3);
-    spoil.castShadow = true;
-    spoil.receiveShadow = true;
-    this.overlay.add(spoil);
+    const spoilDef = sim.site.dumps.find((d) => d.id === "spoil");
+    if (spoilDef) {
+      const c = centre(spoilDef.cells);
+      const spoil = new THREE.Mesh(
+        new THREE.ConeGeometry(2.4, 1.6, 9),
+        new THREE.MeshStandardMaterial({ color: 0x7a6650, flatShading: true, roughness: 1 }),
+      );
+      spoil.position.set(c.x - 0.2, 0.8, c.z);
+      spoil.scale.set(1, 1, 1.3);
+      spoil.castShadow = true;
+      spoil.receiveShadow = true;
+      this.overlay.add(spoil);
+    }
 
     // Piles.
     for (const p of sim.piles) {
@@ -287,10 +308,7 @@ export class SceneView {
       this.pileMeshes.set(p.def.id, mesh);
       this.addTextLabel(`Pile ${p.def.id}`, cx, elevation(cx, cy) + 2, cy, "site-label");
     }
-    this.addTextLabel("Crusher", 43, 3.4, 12.5, "site-label");
-    this.addTextLabel("Spoil dump", 44, 2.6, 27.5, "site-label");
-    this.addTextLabel("Depot", 8, 1.2, 30.5, "site-label");
-    this.addTextLabel("Ramp", 10.6, 0.6, 15, "site-label");
+    for (const l of sim.site.look.labels) this.addTextLabel(l.text, l.x, l.h, l.z, "site-label");
 
     // No-go zones and corridor indicator are rebuilt each frame in overlays.
     for (const m of sim.machines) this.addMachine(m);
@@ -793,10 +811,11 @@ export class SceneView {
       }
     }
 
-    // Ramp corridor state.
-    const corridor = sim.traffic.corridorStates(sim.tick)[0];
-    if (corridor) {
-      const def = sim.site.corridors[0]!;
+    // Ramp corridor state, one strip of lights per one-lane ramp.
+    const corridorStates = sim.traffic.corridorStates(sim.tick);
+    for (const [ci, def] of sim.site.corridors.entries()) {
+      const corridor = corridorStates[ci];
+      if (!corridor) continue;
       for (const c of def.cells) {
         const m = new THREE.Mesh(this.reusable.cellBox, corridor.occupants > 0 ? this.reusable.rampBusy : this.reusable.rampFree);
         m.scale.set(0.35, 1, 0.35);

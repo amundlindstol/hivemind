@@ -29,7 +29,11 @@ const MATERIAL_TO_PILE: Array<[RegExp, string]> = [
 ];
 
 const ZONE_WORDS: Array<[RegExp, string]> = [
+  [/\bwest(ern)?\s+ramp\b/, "west-ramp"],
+  [/\beast(ern)?\s+ramp\b/, "east-ramp"],
   [/\bramp\b/, "ramp"],
+  [/\bpit\s+(haul\s+)?road\b/, "pit-road"],
+  [/\bcrusher\s+road\b/, "crusher-road"],
   [/\bnorth(ern)?\s+road\b/, "north-road"],
   [/\beast(ern)?\s+road\b/, "east-road"],
   [/\bmain\s+road\b/, "main-road"],
@@ -39,6 +43,9 @@ const ZONE_WORDS: Array<[RegExp, string]> = [
   [/\bdepot\b/, "depot"],
   [/\bwest(ern)?\s+spur\b/, "west-spur"],
 ];
+
+/** The zone words that name a zone on this site. */
+const zoneWords = (sim: Simulation) => ZONE_WORDS.filter(([, z]) => sim.site.zones.some((zz) => zz.id === z));
 
 export interface OfflinePlanResult {
   plan: MissionPlan;
@@ -57,7 +64,7 @@ export function planOffline(prompt: string, sim: Simulation): OfflinePlanResult 
   const noGoRe = /\b(avoid|stay (?:out of|away from|off)|keep (?:out of|off|away from)|don't (?:use|enter|drive (?:on|through))|do not (?:use|enter)|close|closed|no-go(?: zone)?(?: on| for)?)\s+(?:the\s+)?([a-z\s-]{2,30}?)(?=[,.;]|\band\b|\bthen\b|$)/g;
   for (const m of text.matchAll(noGoRe)) {
     const phrase = m[2] ?? "";
-    for (const [re, zone] of ZONE_WORDS) {
+    for (const [re, zone] of zoneWords(sim)) {
       if (re.test(phrase) && !noGoZones.includes(zone)) {
         noGoZones.push(zone);
         understood.push(`no-go: ${zone}`);
@@ -101,7 +108,7 @@ export function planOffline(prompt: string, sim: Simulation): OfflinePlanResult 
 
     // Survey.
     if (/\b(survey|scan|inspect|map|fly|check)\b/.test(clause)) {
-      const zones = ZONE_WORDS.filter(([re]) => re.test(clause)).map(([, z]) => z);
+      const zones = zoneWords(sim).filter(([re]) => re.test(clause)).map(([, z]) => z);
       const zone = zones[0] ?? (/\b(whole|entire|site)\b/.test(clause) ? "pit" : "pit");
       before.push({ id: nextId(`survey-${zone}`), kind: "survey", zone, dependsOn });
       understood.push(`survey ${zone}`);
@@ -236,6 +243,10 @@ function clearTargetsIn(clause: string, sim: Simulation): string[] {
   if (/\b(rock\s*fall|rockfall|north(ern)?\s+road|landslide|slide)\b/.test(clause)) {
     const rf = open.find((t) => t.def.id === "rockfall-north");
     if (rf) out.push(rf.def.id);
+    else {
+      const any = open.find((t) => t.def.id.startsWith("rockfall"));
+      if (any && /\b(rock\s*fall|rockfall|landslide|slide)\b/.test(clause)) out.push(any.def.id);
+    }
   }
   if (/\bdebris\b/.test(clause)) for (const t of open) if (t.dynamic) out.push(t.def.id);
   if (out.length === 0 && /\b(road|route|blockage|block)\b/.test(clause)) {

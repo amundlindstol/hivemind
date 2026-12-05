@@ -1,12 +1,15 @@
 /** Recordings: (seed, timed commands). Enough to replay any run exactly, AI output included. */
 import { fingerprint } from "./sim/fingerprint";
 import type { Simulation } from "./sim/simulation";
+import { type SiteId, isSiteId } from "./sim/site";
 import type { TimedCommand } from "./sim/types";
 
 export interface Recording {
   format: "hivemind-recording";
   version: 1;
   seed: number;
+  /** The demo site (absent in older files: the quarry). */
+  site?: SiteId;
   createdAt: string;
   endTick: number;
   note: string;
@@ -20,6 +23,7 @@ export function makeRecording(sim: Simulation, note = ""): Recording {
     format: "hivemind-recording",
     version: 1,
     seed: sim.seed,
+    site: sim.site.id,
     createdAt: new Date().toISOString(),
     endTick: sim.tick,
     note,
@@ -33,6 +37,7 @@ export function parseRecording(json: unknown): Recording {
   if (r?.format !== "hivemind-recording" || r.version !== 1 || typeof r.seed !== "number" || !Array.isArray(r.commands)) {
     throw new Error("Not a hivemind recording (v1).");
   }
+  if (r.site !== undefined && !isSiteId(r.site)) throw new Error(`Unknown site "${String(r.site)}" in the recording.`);
   return r as Recording;
 }
 

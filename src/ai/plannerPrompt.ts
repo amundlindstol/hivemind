@@ -40,6 +40,13 @@ export function makeLlmPlanSchema(brief: SiteBrief) {
   });
 }
 
+/** Fixed layout facts, chosen by id: the browser can't put free text in the prompt. */
+const SITE_FACTS = {
+  quarry:
+    "- The pit holds piles A and B. Trucks leave the pit by the one-lane ramp, or by the north road once the rockfall on it is cleared (clearing opens a second route and reduces queuing on the ramp).",
+  mine: "- All three piles are on the pit floor, A in the west, C in the middle, B in the east. Trucks leave the pit by one of two one-lane ramps (west and east) to the main road. The crusher is east, reached by the crusher road; the spoil dump is west.\n- A rockfall on the main road between the ramps cuts the direct way from the west ramp to the crusher until it is cleared; until then crusher loads use the east ramp, which queues.",
+} as const;
+
 export function plannerSystemPrompt(brief: SiteBrief): string {
   const piles = brief.piles.map((p) => `- ${p.id}: ${p.name}, ${p.material}, ${p.tonnes} t left`).join("\n");
   const dumps = brief.dumps.map((d) => `- ${d.id}: ${d.name}, accepts ${d.accepts.join(", ")}`).join("\n");
@@ -69,7 +76,7 @@ Known hazards: ${brief.knownHazards.length ? brief.knownHazards.join("; ") : "no
 Current mission: ${brief.activeMission ?? "none"} (a new plan replaces it).
 
 Site facts:
-- The pit holds piles A and B. Trucks leave the pit by the one-lane ramp, or by the north road once the rockfall on it is cleared (clearing opens a second route and reduces queuing on the ramp).
+${SITE_FACTS[brief.layout === "mine" ? "mine" : "quarry"]}
 - Haul trucks carry 30 t per trip. Loaders load trucks at the piles; the excavator clears blockages and can load if no loader is free.
 - The survey drone sweeps a zone and keeps the shared map fresh.
 

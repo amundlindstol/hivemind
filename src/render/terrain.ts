@@ -7,17 +7,21 @@
 import * as THREE from "three";
 import { Terrain, cellKey } from "../sim/grid";
 import type { Simulation } from "../sim/simulation";
+import type { SiteLook } from "../sim/site";
 
-const PIT = { x0: 2, y0: 1, x1: 17, y1: 11 };
 export const PIT_DEPTH = -0.6;
+
+/** The shape of the site being drawn; set when its terrain is created. */
+let look: SiteLook = { pits: [], ramps: [], hills: [], workshop: { x0: 0, y0: 0, x1: 0, y1: 0 }, labels: [] };
 
 /** Elevation of the drivable surface at a continuous position (cell units). */
 export function elevation(px: number, py: number): number {
-  // Ramp from the pit floor (y=11) up to the main road (y=19.5).
-  if (px >= 8.5 && px <= 10.5 && py > 11 && py < 19.5) return PIT_DEPTH * (1 - (py - 11) / 8.5);
-  // Pit exit up to the north road.
-  if (py >= 7.5 && py <= 10.5 && px > 17 && px < 21) return PIT_DEPTH * (1 - (px - 17) / 4);
-  if (px >= PIT.x0 && px < PIT.x1 + 1 && py >= PIT.y0 && py < PIT.y1 + 1) return PIT_DEPTH;
+  // Ramps climb from the pit floor at their low end to ground level at the high end.
+  for (const r of look.ramps) {
+    if (r.axis === "y" && px >= r.x0 && px <= r.x1 && py > r.y0 && py < r.y1) return PIT_DEPTH * (1 - (py - r.y0) / (r.y1 - r.y0));
+    if (r.axis === "x" && py >= r.y0 && py <= r.y1 && px > r.x0 && px < r.x1) return PIT_DEPTH * (1 - (px - r.x0) / (r.x1 - r.x0));
+  }
+  for (const p of look.pits) if (px >= p.x0 && px < p.x1 + 1 && py >= p.y0 && py < p.y1 + 1) return PIT_DEPTH;
   return 0;
 }
 
@@ -51,6 +55,7 @@ export function createTerrain(sim: Simulation): TerrainView {
   const w = sim.truth.width;
   const h = sim.truth.height;
   const count = w * h;
+  look = sim.site.look;
   const geo = new THREE.BoxGeometry(1, 1, 1);
   geo.translate(0, -0.5, 0); // origin at the top face
   const material = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, flatShading: true });
@@ -95,9 +100,9 @@ export function createTerrain(sim: Simulation): TerrainView {
         } else if (spoil.has(k)) {
           kind = Terrain.Ground;
         } else if (t === Terrain.Rock) {
-          const inPitWall = x >= PIT.x0 - 1 && x <= PIT.x1 + 1 && y >= PIT.y0 - 1 && y <= PIT.y1 + 1;
-          const hills = y <= 4 && x >= 19;
-          top = hills ? 1.4 + r * 1.6 + (4 - y) * 0.25 : inPitWall ? 0.25 + r * 0.5 : 0.5 + r * 0.9;
+          const inPitWall = look.pits.some((p) => x >= p.x0 - 1 && x <= p.x1 + 1 && y >= p.y0 - 1 && y <= p.y1 + 1);
+          const hill = look.hills.find((h) => x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1);
+          top = hill ? 1.4 + r * 1.6 + (hill.y1 - y) * 0.25 : inPitWall ? 0.25 + r * 0.5 : 0.5 + r * 0.9;
         } else if (t === Terrain.Water) {
           top = -0.45;
         } else if (t === Terrain.Road) {

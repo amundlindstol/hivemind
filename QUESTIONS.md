@@ -252,3 +252,20 @@ their cited facts are removed and listed. Numbers written as words are not check
   (if the server has a key).
 - **Questions:** should the report cover the whole session or only the last
   mission? Should it be emailed or saved on the server at the end of a shift?
+
+## 22. Second site: open-cut mine
+
+Same grid size (48 × 32) and the same fleet, so the camera, fuzz and challenge
+work unchanged. Two one-lane ramps (each its own corridor), the crusher east, the
+spoil dump west, a rockfall on the main road between the ramps. Pile and dump ids
+are the same as the quarry's (A, B, C, crusher, spoil), so prompts carry over;
+zone ids differ where the layout does (west-ramp, east-ramp, pit-road,
+crusher-road). The planner gets the layout's site facts from a fixed table chosen
+by id, so the API still accepts no free text into the system prompt.
+
+- **Default:** the quarry; `?site=mine` or the header picker for the mine. The
+  showcase always runs on the quarry (its script places people and debris on
+  quarry roads). Recordings without a site field replay on the quarry.
+- **Questions:** is a two-ramp pit the right second site, or would a different
+  kind of operation (e.g. a road-building site or a port yard) show more? Should
+  sites be loadable from a file (a site editor) rather than built in code?

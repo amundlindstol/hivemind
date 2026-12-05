@@ -10,6 +10,9 @@ const prompts = [
   "Clear the rockfall, then haul 180 t gravel from pile A to the crusher using 3 trucks, then park",
   "Haul 150 t from pile B to spoil and 150 t from pile A to the crusher, avoid the north road, then park",
 ];
+// FUZZ_SITE=mine fuzzes the open-cut mine; the prompts differ only where the layouts do.
+const SITE = process.env.FUZZ_SITE === "mine" ? "mine" : "quarry";
+if (SITE === "mine") prompts[3] = "Haul 150 t from pile B to spoil and 150 t from pile A to the crusher, avoid the west ramp, then park";
 const setTimeoutTick: [number, string][] = [];
 const n = Number(process.argv[2] ?? 20);
 // `npm run fuzz -- 100 71` runs only seed 71 (of the first 100), for debugging.
@@ -19,7 +22,7 @@ let totalIncidents = 0;
 for (let seed = 1; seed <= n; seed++) {
   if (only !== null && seed !== only) continue;
   const r = new Rng(seed * 977);
-  const sim = new Simulation({ seed });
+  const sim = new Simulation({ seed, site: SITE });
   const prompt = prompts[seed % prompts.length]!;
   sim.enqueue({ type: "applyPlan", missionId: "m", prompt, plan: planOffline(prompt, sim).plan, source: "offline" });
   const events: string[] = [];

@@ -6,7 +6,7 @@ import { Simulation } from "../src/sim/simulation";
 
 const prompt = process.argv[2] ?? "Haul 150 t of gravel from pile A to the crusher, then park.";
 const seconds = Number(process.argv[3] ?? 900);
-const sim = new Simulation({ seed: 7 });
+const sim = new Simulation({ seed: 7, site: process.env.SITE === "mine" ? "mine" : "quarry" });
 const { plan, understood } = planOffline(prompt, sim);
 console.log("Understood:", understood.join(" | "));
 console.log(JSON.stringify(plan, null, 2));

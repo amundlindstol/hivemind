@@ -6,12 +6,13 @@
 import { decideByRules } from "../ai/providers/rules";
 import type { MissionPlan } from "../ai/schema";
 import { productivity } from "./productivity";
+import type { SiteId } from "./site";
 import { Simulation } from "./simulation";
 import { DT, type TimedCommand } from "./types";
 
 /** Rebuild the state at `tick` from a command log. Commands at or after `tick` are left out. */
-export function rebuild(seed: number, commands: readonly TimedCommand[], tick: number): Simulation {
-  const sim = new Simulation({ seed });
+export function rebuild(seed: number, commands: readonly TimedCommand[], tick: number, site: SiteId = "quarry"): Simulation {
+  const sim = new Simulation({ seed, site });
   let i = 0;
   while (sim.tick < tick) {
     while (i < commands.length && commands[i]!.tick <= sim.tick) sim.enqueue(structuredClone(commands[i++]!.command));
@@ -98,8 +99,8 @@ export function planVariants(plan: MissionPlan, workingTrucks: number, max = 4):
 }
 
 /** Fork the run at `tick`, apply `plan` and play it to the end (or the horizon). */
-export function forecast(seed: number, commands: readonly TimedCommand[], tick: number, variant: PlanVariant, horizonTicks: number): ForecastResult {
-  const sim = rebuild(seed, commands, tick);
+export function forecast(seed: number, commands: readonly TimedCommand[], tick: number, variant: PlanVariant, horizonTicks: number, site: SiteId = "quarry"): ForecastResult {
+  const sim = rebuild(seed, commands, tick, site);
   sim.enqueue({ type: "applyPlan", missionId: "forecast", prompt: variant.label, plan: variant.plan, source: "forecast" });
   const before = { ...sim.metrics };
   const trucks = sim.machines.filter((m) => m.kind === "truck");

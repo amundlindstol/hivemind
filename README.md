@@ -88,6 +88,13 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
   stops in the one cell it already holds (it can't get new reservations), its job goes
   back to the auction, its scans stop reaching the shared map, and others route around
   it. The link comes back on its own and it rejoins the work.
+- **Two sites, one codebase:** the header's site picker switches between the
+  quarry (one ramp) and an open-cut mine (a wide pit with two one-lane ramps, the
+  crusher east, the spoil dump west, a rockfall on the main road between the ramps).
+  The fleet, traffic, safety, planner and decision code is the same; everything
+  that differs (layout, ramps, water-truck loop, landmarks, mission presets, the
+  planner's site facts) lives in the site definition. `?site=mine` opens the mine
+  directly, and recordings and share links carry the site.
 - **📋 Shift report** (key `r`): a report built only from what the simulation
   logged: numbered facts (tonnes, tasks, incidents, e-stops, breakdowns, services,
   refuels, blasts, decisions, per-machine figures), and sections whose every
@@ -205,7 +212,7 @@ src/sim/         deterministic simulation (no DOM, runs in Node)
   challenge.ts     sabotage budget and scoring
   pathfinding.ts   A* (octile, no corner cutting)
   productivity.ts  throughput, time shares, bottleneck verdict
-  site.ts          the quarry layout
+  site.ts          the site layouts (quarry, open-cut mine) and how each is drawn
   fingerprint.ts   state hash for determinism tests and replay checks
 src/ai/          planner schema, validator, offline parser, prompts, decision engines,
                  "Why?" facts and explanations
@@ -219,6 +226,7 @@ tests/           vitest: determinism, safety, recovery, planning, validation, se
 ```bash
 npm test                     # unit + scenario tests
 npm run fuzz -- 60           # 60 seeds of random people, debris, breakdowns, dust, radio loss, blasts, faults, takeovers and mission changes
+FUZZ_SITE=mine npm run fuzz -- 60   # the same on the open-cut mine
 npm run showcase:headless    # the showcase script without a browser
 npm run eval                 # compare decision engines on labelled cases
 npm run build && npm run smoke   # a real browser runs a mission on the built app

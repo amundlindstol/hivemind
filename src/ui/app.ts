@@ -8,6 +8,7 @@ import { AiHost, type DecisionEngine, type PlannerMode, type PlannerTrace } from
 import { CASES, type CalibrationPoint, type CalibrationResult, caseRequest, scoreAnswer, summarize } from "../ai/calibration";
 import type { Explanation } from "../ai/explain";
 import { learnFromOperator } from "../ai/learning";
+import { SITE_IDS, SITE_NAMES, type SiteId, isSiteId } from "../sim/site";
 import { type ShiftReport, reportMarkdown } from "../ai/report";
 import type { MissionPlan } from "../ai/schema";
 import { Director, type DirectorApi, SHOWCASE } from "../director";
@@ -48,13 +49,22 @@ const EVENT_FILTERS = {
 } satisfies Record<string, EventKind[] | null>;
 type EventFilter = keyof typeof EVENT_FILTERS;
 
-const PRESETS = [
-  "Haul 240 t of gravel from pile A to the crusher with 4 trucks, then park.",
-  "Clear the rockfall on the north road and haul 180 t of gravel from pile A to the crusher, then park.",
-  "Move 120 t of sand from pile B to the spoil dump and 90 t of rock from pile C to the crusher.",
-  "Survey the pit with the drone, then haul 3 truck loads of gravel to the crusher. Avoid the main road.",
-  "End of shift: park everything.",
-];
+const PRESETS: Record<SiteId, string[]> = {
+  quarry: [
+    "Haul 240 t of gravel from pile A to the crusher with 4 trucks, then park.",
+    "Clear the rockfall on the north road and haul 180 t of gravel from pile A to the crusher, then park.",
+    "Move 120 t of sand from pile B to the spoil dump and 90 t of rock from pile C to the crusher.",
+    "Survey the pit with the drone, then haul 3 truck loads of gravel to the crusher. Avoid the main road.",
+    "End of shift: park everything.",
+  ],
+  mine: [
+    "Haul 120 t of gravel from pile A to the crusher and 120 t of sand from pile B to the spoil dump, then park.",
+    "Clear the rockfall on the main road and haul 180 t of gravel from pile A to the crusher, then park.",
+    "Haul 150 t of rock from pile C to the crusher with 4 trucks. Avoid the east ramp.",
+    "Survey the pit with the drone, then haul 3 truck loads of gravel to the crusher. Avoid the west ramp.",
+    "End of shift: park everything.",
+  ],
+};
 
 const TOOL_HINTS: Record<Tool, string> = {
   select: "Click a machine to inspect it. Drag to orbit, right-drag to pan, scroll to zoom. Sabotage: drag 👷 🪨 🔧 📡 onto the map.",
@@ -181,6 +191,8 @@ export class App {
   private calibVersion = 0;
   private toastTimer = 0;
   private readonly seed: number;
+  /** The demo site new runs start on (?site=mine in the address). */
+  private siteId: SiteId;
 
   // DOM refs
   private readonly el = {
@@ -234,8 +246,11 @@ export class App {
   };
 
   constructor() {
-    this.seed = Number(new URLSearchParams(location.search).get("seed") ?? 7);
-    this.sim = new Simulation({ seed: this.seed });
+    const params = new URLSearchParams(location.search);
+    this.seed = Number(params.get("seed") ?? 7);
+    const site = params.get("site");
+    this.siteId = isSiteId(site) ? site : "quarry";
+    this.sim = new Simulation({ seed: this.seed, site: this.siteId });
     this.host = new AiHost(this.sim);
     this.buildLayout();
     this.view = new SceneView(this.el.view, this.sim);
@@ -298,6 +313,7 @@ export class App {
         "div.group",
         h("button.btn.small", { title: "Scripted tour with captions", on: { click: () => this.startShowcase() } }, "▶ Showcase"),
         h("button.btn.small", { title: "Try to break the fleet with a sabotage budget", on: { click: () => this.startChallenge() } }, "🎯 Challenge"),
+        this.sitePicker(),
         h("button.btn.small", { title: "Start over with a fresh site", on: { click: () => this.reset() } }, "Reset"),
         h("button.btn.small", { title: "Shift report from the logged facts (key r)", on: { click: () => this.openReport() } }, "📋 Report"),
         h("button.btn.small", { title: "Copy a link that replays this run exactly", on: { click: () => void this.shareRun() } }, "🔗 Share"),
@@ -312,7 +328,8 @@ export class App {
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void this.submitPrompt();
       e.stopPropagation();
     });
-    const chips = h("div.chips", ...PRESETS.map((p) => h("button.chip", { on: { click: () => ((el.prompt.value = p), el.prompt.focus()) } }, p)));
+    const chips = this.presetChips;
+    this.fillPresets();
     const left = h(
       "aside.panel.left",
       h(
@@ -544,7 +561,7 @@ export class App {
       wasPaused,
     };
     this.fc = fc;
-    const handle = runForecasts(sim.seed, sim.history(), sim.tick, variants, 20 * 60 * 10, (i, r) => {
+    const handle = runForecasts({ seed: sim.seed, site: sim.site.id }, sim.history(), sim.tick, variants, 20 * 60 * 10, (i, r) => {
       if (this.fc !== fc) return;
       fc.results[i] = r;
       this.renderForecast();
@@ -953,10 +970,48 @@ export class App {
   }
 
   private startShowcase(): void {
+    // The tour's script places people and debris on the quarry's roads.
+    if (this.siteId !== "quarry") this.switchSite("quarry");
     this.reset();
     this.director.start();
     this.setSpeed(2);
     this.el.caption.style.display = "block";
+  }
+
+  // ------------------------------------------------------------------ sites
+
+  private sitePicker(): HTMLElement {
+    const sel = h(
+      "select.site-select",
+      { title: "Which site the fleet works on (starts a fresh run)", on: { change: (e: Event) => this.switchSite((e.target as HTMLSelectElement).value) } },
+      ...SITE_IDS.map((id) => h("option", { value: id }, SITE_NAMES[id])),
+    ) as HTMLSelectElement;
+    sel.value = this.siteId;
+    this.siteSelect = sel;
+    return sel;
+  }
+
+  private siteSelect: HTMLSelectElement | null = null;
+  private readonly presetChips = h("div.chips");
+
+  private fillPresets(): void {
+    clear(this.presetChips);
+    for (const p of PRESETS[this.sim.site.id])
+      this.presetChips.append(h("button.chip", { on: { click: () => ((this.el.prompt.value = p), this.el.prompt.focus()) } }, p));
+  }
+
+  /** Start a fresh run on another site, and keep the choice in the address bar. */
+  switchSite(id: string): void {
+    if (!isSiteId(id)) return;
+    this.siteId = id;
+    if (this.siteSelect) this.siteSelect.value = id;
+    const params = new URLSearchParams(location.search);
+    if (id === "quarry") params.delete("site");
+    else params.set("site", id);
+    const q = params.toString();
+    history.replaceState(null, "", location.pathname + (q ? `?${q}` : ""));
+    this.reset();
+    this.toast(`${SITE_NAMES[id]}: same fleet, same code, a different site.`);
   }
 
   private directorApi(): DirectorApi {
@@ -989,7 +1044,7 @@ export class App {
     };
   }
 
-  reset(seed = this.seed): void {
+  reset(seed = this.seed, site: SiteId = this.siteId): void {
     this.closeForecast(undefined, false);
     this.fcClaim = null;
     this.future = null;
@@ -1001,7 +1056,10 @@ export class App {
     this.host.replaying = false;
     // Leaving a shared run: drop it from the address bar so a reload starts fresh.
     if (location.hash.includes("run=")) history.replaceState(null, "", location.pathname + location.search);
-    this.sim = new Simulation({ seed });
+    this.sim = new Simulation({ seed, site });
+    this.siteId = site;
+    if (this.siteSelect) this.siteSelect.value = site;
+    this.fillPresets();
     this.firstDelivery.clear();
     this.operatorShown.clear();
     this.stalledShown.clear();
@@ -1063,7 +1121,7 @@ export class App {
 
   startReplay(rec: Recording): void {
     const hash = location.hash;
-    this.reset(rec.seed);
+    this.reset(rec.seed, rec.site ?? "quarry");
     if (hash.includes("run=")) history.replaceState(null, "", location.pathname + location.search + hash);
     this.replay = { rec, index: 0 };
     this.host.replaying = true;
@@ -1139,7 +1197,7 @@ export class App {
     this.sim.enqueue({ type: "applyPlan", missionId: "C1", prompt: CHALLENGE_PROMPT, plan, source: "offline parser" });
     const ch = { startTick: this.sim.tick, baseline: null as ForecastResult | null, cancel: () => {}, shownAt: null as number | null, engineBefore };
     this.challenge = ch;
-    ch.cancel = runForecasts(this.sim.seed, [], 0, [{ label: "undisturbed", plan }], CHALLENGE_LIMIT_TICKS, (_i, r) => {
+    ch.cancel = runForecasts({ seed: this.sim.seed, site: this.sim.site.id }, [], 0, [{ label: "undisturbed", plan }], CHALLENGE_LIMIT_TICKS, (_i, r) => {
       ch.baseline = r;
       this.refreshChallenge();
     }).cancel;
@@ -1335,7 +1393,7 @@ export class App {
     // Let the toast paint before the (synchronous) rebuild.
     setTimeout(() => {
       const t0 = performance.now();
-      const sim = rebuild(old.seed, commands, tick);
+      const sim = rebuild(old.seed, commands, tick, old.site.id);
       this.expectQueued = sim.queued().length;
       if (this.replay) {
         this.replay.index = commands.findIndex((c) => c.tick > tick);
@@ -2215,6 +2273,7 @@ export class App {
       h("p", h("b", "No AI in the control loop. "), "Work is allocated by a contract-net auction, paths by A* on the fleet's shared map, traffic by cell reservations and one-lane corridor locks with deadlock breaking. A deterministic safety layer stops machines near perceived people and always overrides."),
       h("p", h("b", "Honest perception. "), "Machines never read ground truth for dynamic things. Sensors have range, field of view, occlusion, noise, misclassification and ghosts; detections from every machine (and the drone) are fused into shared tracks. The machine's-eye view (E) shows one machine's raw detections next to the truth; the fleet's-belief view (B) shows the whole map as the fleet knows it."),
       h("p", h("b", "Degrading safely. "), "Dust shortens sensor reach, so machines slow to stop within what they can still see. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."),
+      h("p", h("b", "Two sites. "), "The site picker switches between the quarry and an open-cut mine with two one-lane ramps. Only the site definition differs (layout, ramps, landmarks, presets and the planner's site facts); the fleet, traffic, safety and AI code is the same. Recordings and share links carry the site."),
       h("p", h("b", "Shift report. "), "The report is built from numbered facts the simulation logged. Every sentence cites its facts. Claude may write it, but a check removes any sentence that cites nothing or states a number its cited facts don't contain, so it can word things, not invent them."),
       h("p", h("b", "Learning from the operator. "), "Every hand-over pairs the engine's answer with the operator's. Where the operator kept agreeing, the Decisions tab suggests a lower hand-over threshold for that kind of decision and how many calls it would have saved; applying it is a recorded command. Decisions about people are never relaxed this way."),
       h("p", h("b", "Fuel and maintenance. "), "Machines burn fuel and run warm. Below a reserve plus one typical job a machine takes no new work and refuels. A hydraulic fault shows as a rising oil temperature: from 85 °C no new work, at 95 °C it is pulled off work with a predicted time to failure and sent to the workshop. Left alone, it fails at 110 °C."),

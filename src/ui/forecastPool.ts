@@ -4,10 +4,11 @@
  */
 import { type ForecastResult, forecast, type PlanVariant } from "../sim/fork";
 import type { ForecastJob } from "../sim/forecast.worker";
+import type { SiteId } from "../sim/site";
 import type { TimedCommand } from "../sim/types";
 
 export function runForecasts(
-  seed: number,
+  origin: { seed: number; site: SiteId },
   commands: TimedCommand[],
   tick: number,
   variants: PlanVariant[],
@@ -19,7 +20,7 @@ export function runForecasts(
     let i = 0;
     const next = () => {
       if (cancelled || i >= variants.length) return;
-      onResult(i, forecast(seed, commands, tick, variants[i]!, horizonTicks));
+      onResult(i, forecast(origin.seed, commands, tick, variants[i]!, horizonTicks, origin.site));
       i++;
       setTimeout(next, 0);
     };
@@ -27,7 +28,7 @@ export function runForecasts(
     return { cancel: () => (cancelled = true) };
   }
   const workers: Worker[] = [];
-  const queue = variants.map((variant, id): ForecastJob => ({ id, seed, commands, tick, variant, horizonTicks }));
+  const queue = variants.map((variant, id): ForecastJob => ({ id, seed: origin.seed, site: origin.site, commands, tick, variant, horizonTicks }));
   const n = Math.max(1, Math.min(variants.length, (navigator.hardwareConcurrency || 4) - 1));
   for (let w = 0; w < n; w++) {
     const worker = new Worker(new URL("../sim/forecast.worker.ts", import.meta.url), { type: "module" });
