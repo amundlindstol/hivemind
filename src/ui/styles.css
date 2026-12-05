@@ -1586,3 +1586,71 @@ table.grid td.wrap {
   color: #ff8f6b;
   margin-top: 4px;
 }
+
+.bc-headline {
+  display: flex;
+  gap: 28px;
+  margin: 4px 0 10px;
+}
+.bc-headline .big {
+  font-size: 22px;
+  font-weight: 600;
+}
+.bc-headline .big.good {
+  color: #3ddc97;
+}
+.bc-headline .big.bad {
+  color: #ff6b6b;
+}
+.bc-barrow {
+  display: grid;
+  grid-template-columns: 170px 1fr;
+  align-items: center;
+  gap: 8px;
+  margin: 3px 0;
+}
+.bc-bar {
+  display: flex;
+  height: 14px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: #1c2129;
+}
+.bc-bar span {
+  display: block;
+  height: 100%;
+}
+.bc-table {
+  margin-top: 10px;
+}
+.bc-table td,
+.bc-table th {
+  padding: 3px 14px 3px 0;
+  font-size: 12px;
+  text-align: left;
+}
+.bc-table tr.total td {
+  font-weight: 600;
+}
+.bc-form {
+  margin-top: 10px;
+}
+.bc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 6px 16px;
+  margin: 8px 0;
+}
+.bc-field {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+}
+.bc-field span:first-child {
+  min-width: 110px;
+  color: #a7b0bb;
+}
+.bc-field input {
+  width: 70px;
+}

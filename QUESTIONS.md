@@ -285,3 +285,16 @@ person and machine per 30 s). Snapshots are capped at 300 per run.
   behaviour. Clips run 15 s before to 5 s after, at 1×.
 - **Questions:** what distance should count as a near miss on a real site (7 m is
   a guess)? Should near misses between two machines count too?
+
+## 24. Business case numbers
+
+Defaults (all editable, saved in the browser): diesel €1.60/L, driver €55/h,
+remote operator €65/h supervising one fleet, autonomy kit €14 per machine-hour,
+15% of a manned shift lost, 16 h/day manned against 20 h/day autonomous, 250
+days, 2.68 kg CO₂/L. Fuel per class (L/h working/driving/idling): truck 22/32/5,
+loader 26/18/5, excavator 24/14/4. Fuel is the same in both columns.
+
+- **Default:** euros. The manned column uses the run's own cycle times (no claim
+  that autonomy drives faster or more economically).
+- **Questions:** what kit cost and operator ratio should a pitch to a customer
+  use? Would NOK and Norwegian wages be better for the audience?

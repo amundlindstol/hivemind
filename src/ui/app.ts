@@ -8,6 +8,7 @@ import { AiHost, type DecisionEngine, type PlannerMode, type PlannerTrace } from
 import { CASES, type CalibrationPoint, type CalibrationResult, caseRequest, scoreAnswer, summarize } from "../ai/calibration";
 import type { Explanation } from "../ai/explain";
 import { learnFromOperator } from "../ai/learning";
+import { type Assumptions, DEFAULT_ASSUMPTIONS, businessCase } from "../sim/businessCase";
 import { SITE_IDS, SITE_NAMES, type SiteId, isSiteId } from "../sim/site";
 import { type ShiftReport, reportMarkdown } from "../ai/report";
 import type { MissionPlan } from "../ai/schema";
@@ -37,7 +38,7 @@ import { runForecasts } from "./forecastPool";
 import { Timeline } from "./timeline";
 
 type Tool = "select" | "person" | "debris" | "break" | "radio" | "blast";
-type Tab = "events" | "blackbox" | "decisions" | "productivity" | "about";
+type Tab = "events" | "blackbox" | "decisions" | "productivity" | "business" | "about";
 
 /** Event log filters: which event kinds each one shows (null = everything). */
 const EVENT_FILTERS = {
@@ -441,6 +442,7 @@ export class App {
       ["blackbox", "🛑 Black box"],
       ["decisions", "Decisions & engines"],
       ["productivity", "Productivity"],
+      ["business", "💰 Business case"],
       ["about", "How it works"],
     ];
     for (const [t, label] of tabs) {
@@ -2160,12 +2162,124 @@ export class App {
     } else if (this.tab === "decisions") {
       const key = `dec:${this.host.decisions.length}:${this.sim.decisionLog.length}:${JSON.stringify(this.host.stats)}:${this.calibVersion}:${this.host.health?.claude}:${this.host.health?.jev}:${JSON.stringify(this.sim.kindThresholds)}`;
       renderIf(body, key, () => this.renderDecisions());
+    } else if (this.tab === "business") {
+      // The form is built once per visit to the tab; the results refresh every 5 sim seconds.
+      renderIf(body, "bc", () => this.renderBusiness());
+      const k = `${Math.floor(this.sim.tick / 50)}:${this.sim.mission?.id}`;
+      if (k !== this.bcKey) {
+        this.bcKey = k;
+        this.fillBusinessResults();
+      }
     } else if (this.tab === "productivity") {
       // Re-render about once a sim second; the numbers move slowly.
       renderIf(body, `prod:${Math.floor(this.sim.tick / 10)}:${this.sim.mission?.id}`, () => this.renderProductivity());
     } else {
       renderIf(body, "about", () => [this.renderAbout()]);
     }
+  }
+
+  // ---------------------------------------------------------- business case
+
+  private bcAssumptions: Assumptions = (() => {
+    try {
+      return { ...DEFAULT_ASSUMPTIONS, ...JSON.parse(localStorage.getItem("hivemind.assumptions") ?? "{}") };
+    } catch {
+      return { ...DEFAULT_ASSUMPTIONS };
+    }
+  })();
+  private bcForm: HTMLElement | null = null;
+  private bcKey = "";
+  private readonly bcResults = h("div.bc-results");
+
+  private renderBusiness(): Node[] {
+    const a = this.bcAssumptions;
+    const field = (key: keyof Assumptions, label: string, step: number, unit = "") =>
+      h(
+        "label.bc-field",
+        h("span", label),
+        h("input", {
+          type: "number",
+          step: String(step),
+          value: String(a[key]),
+          on: {
+            input: (e: Event) => {
+              const v = Number((e.target as HTMLInputElement).value);
+              if (!Number.isFinite(v) || v < 0) return;
+              (a as unknown as Record<string, number>)[key] = v;
+              localStorage.setItem("hivemind.assumptions", JSON.stringify(a));
+              this.fillBusinessResults();
+            },
+          },
+        }),
+        unit ? h("span.muted", unit) : null,
+      );
+    this.bcForm = h(
+      "details.bc-form",
+      h("summary", "Assumptions (edit to match a site)"),
+      h(
+        "div.bc-grid",
+        field("dieselPerLitre", "Diesel", 0.05, `${a.currency}/L`),
+        field("driverPerHour", "Driver", 1, `${a.currency}/h`),
+        field("operatorPerHour", "Remote operator", 1, `${a.currency}/h`),
+        field("fleetsPerOperator", "Fleets per operator", 1),
+        field("autonomyPerMachineHour", "Autonomy kit", 1, `${a.currency}/machine-h`),
+        field("mannedLostShare", "Manned time lost", 0.01, "share"),
+        field("mannedHoursPerDay", "Manned hours", 1, "h/day"),
+        field("autonomousHoursPerDay", "Autonomous hours", 1, "h/day"),
+        field("daysPerYear", "Days", 1, "per year"),
+        field("co2PerLitre", "CO₂", 0.01, "kg/L"),
+      ),
+      h("button.btn.small", { on: { click: () => ((this.bcAssumptions = { ...DEFAULT_ASSUMPTIONS }), localStorage.removeItem("hivemind.assumptions"), ((this.el.tabBody as HTMLElement & { _key?: string })._key = ""), this.refreshTab()) } }, "Reset to defaults"),
+    );
+    this.fillBusinessResults();
+    return [this.bcResults, this.bcForm];
+  }
+
+  private fillBusinessResults(): void {
+    const a = this.bcAssumptions;
+    const bc = businessCase(this.sim, a);
+    clear(this.bcResults);
+    if (!bc) {
+      this.bcResults.append(h("div.small.muted", "Run a haul mission for a minute or more: the comparison is built from what this run actually delivered."));
+      return;
+    }
+    const money = (v: number) => `${a.currency}${v >= 100 ? Math.round(v).toLocaleString("en") : v.toFixed(2)}`;
+    const cols = [bc.autonomous, bc.manned];
+    const row = (label: string, f: (c: (typeof cols)[number]) => string, cls = "") => h(`tr${cls}`, h("td.muted", label), ...cols.map((c) => h("td.num", f(c))));
+    const maxPer = Math.max(...cols.map((c) => c.perTonne));
+    const bar = (c: (typeof cols)[number]) => {
+      const part = (v: number, color: string, label: string) => h("span", { title: `${label}: ${money(v / bc.tonnes)}/t`, style: { width: `${((v / bc.tonnes / maxPer) * 100).toFixed(1)}%`, background: color } });
+      return h("div.bc-bar", part(c.labour, "#8ab4ff", "labour"), part(c.fuel, "#f2c14e", "fuel"), part(c.autonomy, "#3ddc97", "autonomy kit"));
+    };
+    const saving = bc.manned.perTonne - bc.autonomous.perTonne;
+    this.bcResults.append(
+      h(
+        "div.bc-headline",
+        h("div", h("div.big", `${money(bc.autonomous.perTonne)}/t`), h("div.small.muted", "autonomous")),
+        h("div", h("div.big", `${money(bc.manned.perTonne)}/t`), h("div.small.muted", "manned (modelled)")),
+        h("div", h(`div.big${saving >= 0 ? ".good" : ".bad"}`, `${saving >= 0 ? "−" : "+"}${Math.abs((saving / bc.manned.perTonne) * 100).toFixed(0)}%`), h("div.small.muted", "cost per tonne")),
+        h("div", h("div.big", `${money(bc.yearly.savingPerYear)}`), h("div.small.muted", "a year at these hours")),
+      ),
+      h("div.bc-bars", ...cols.map((c) => h("div.bc-barrow", h("span.small", c.label), bar(c)))),
+      h("div.small.muted", "Bars: cost per tonne. Blue labour, yellow fuel, green autonomy kit."),
+      h(
+        "table.grid.bc-table",
+        h("tr", h("th", ""), ...cols.map((c) => h("th", c.label))),
+        row("People", (c) => c.people),
+        row("Hours for this work", (c) => `${(c.hours * 60).toFixed(1)} min`),
+        row("Labour", (c) => money(c.labour)),
+        row("Fuel", (c) => `${money(c.fuel)} (${c.litres.toFixed(0)} L)`),
+        row("Autonomy kit", (c) => money(c.autonomy)),
+        row("Total", (c) => money(c.total), ".total"),
+        row("Per tonne", (c) => `${money(c.perTonne)}/t`, ".total"),
+        row("CO₂ per tonne", (c) => `${c.co2PerTonne.toFixed(2)} kg`),
+      ),
+      h(
+        "p.small",
+        `Per year at this run's throughput: ${Math.round(bc.yearly.autonomousTonnes).toLocaleString("en")} t autonomous (${a.autonomousHoursPerDay} h/day) against ${Math.round(bc.yearly.mannedTonnes).toLocaleString("en")} t manned (${a.mannedHoursPerDay} h/day, less time lost).`,
+      ),
+      h("ul.small.muted", ...bc.notes.map((n) => h("li", n))),
+    );
   }
 
   private renderProductivity(): Node[] {
@@ -2399,6 +2513,7 @@ export class App {
       h("p", h("b", "No AI in the control loop. "), "Work is allocated by a contract-net auction, paths by A* on the fleet's shared map, traffic by cell reservations and one-lane corridor locks with deadlock breaking. A deterministic safety layer stops machines near perceived people and always overrides."),
       h("p", h("b", "Honest perception. "), "Machines never read ground truth for dynamic things. Sensors have range, field of view, occlusion, noise, misclassification and ghosts; detections from every machine (and the drone) are fused into shared tracks. The machine's-eye view (E) shows one machine's raw detections next to the truth; the fleet's-belief view (B) shows the whole map as the fleet knows it."),
       h("p", h("b", "Degrading safely. "), "Dust shortens sensor reach, so machines slow to stop within what they can still see. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."),
+      h("p", h("b", "Business case. "), "The same work costed two ways: autonomous, as measured in this run (one remote operator, the kit per machine-hour), and manned (a driver per machine, with part of the shift lost to breaks and changeovers). Fuel is estimated from each machine's time working, driving and idling. Every assumption is editable on the tab."),
       h("p", h("b", "Black box. "), "Every emergency stop, incident and near miss saves a snapshot of what that machine knew and did, including people within sensor range that no sensor had picked up. A clip rewinds the run to 15 s before and replays it through the machine's eye; since the snapshot is part of the deterministic state, the replay reaches the same entry."),
       h("p", h("b", "Rounded turns. "), "Machines drive cell centre to cell centre, which is what safety, reservations and replays use. On screen, each corner of a path is drawn as a short curve and the machine points along it, so turns look like a vehicle's, not a pivot; the drawn position is never more than about a quarter of a cell from the simulated one."),
       h("p", h("b", "Two sites. "), "The site picker switches between the quarry and an open-cut mine with two one-lane ramps. Only the site definition differs (layout, ramps, landmarks, presets and the planner's site facts); the fleet, traffic, safety and AI code is the same. Recordings and share links carry the site."),

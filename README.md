@@ -88,6 +88,13 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
   stops in the one cell it already holds (it can't get new reservations), its job goes
   back to the auction, its scans stop reaching the shared map, and others route around
   it. The link comes back on its own and it rejoins the work.
+- **💰 Business case** (tab): this run against the same work done by a manned
+  fleet. Measured from the run: tonnes, mission time, each machine's time working,
+  driving and idling, hand-overs. Assumed and editable: diesel price, driver and
+  operator wages, autonomy kit cost per machine-hour, the share of a manned shift
+  lost to breaks and changeovers, hours per day, CO₂ per litre. Shows cost per
+  tonne (labour, fuel, kit), litres and CO₂ per tonne, and a yearly projection.
+  Fuel is estimated from time in each state at typical rates per machine class.
 - **🛑 Black box** (tab): a flight recorder for safety. Every emergency stop,
   incident and near miss (a moving machine within 7 m of a person, by ground truth)
   saves what that machine knew and did: speed, state, job, reasoning, radio, dust,
