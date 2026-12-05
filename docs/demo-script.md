@@ -96,6 +96,9 @@ confirms the replay reproduced the original state exactly.
   by how much; the eye view fogs out.
 - **📡 Radio loss** on a moving truck: it stops in the cell it holds, its trip goes
   back to the auction, and 30 s later it rejoins.
+- **📋 Report** (`r`) at the end: the shift summarised from logged facts, every
+  sentence with its sources. Hover a citation for the fact. With a key, Claude's
+  version shows how many sentences the fact check removed.
 - **Decisions tab → Learning from the operator** after a few hand-overs: the table
   says which kinds of decision the operator keeps agreeing on, and offers a lower
   threshold with the number of calls it would have saved. People-related decisions

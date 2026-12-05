@@ -1822,7 +1822,14 @@ export class App {
 
   private renderReport(r: ShiftReport & { note?: string; costUsd?: number; pending?: boolean }): HTMLElement[] {
     const facts = r.facts;
-    const cite = (c: number) => h("sup.cite", { title: facts[c] ?? "" }, `${c + 1}`);
+    // Citations as [1, 2]; each number shows its fact on hover.
+    const cites = (cs: number[]) => {
+      const sorted = [...cs].sort((a, b) => a - b);
+      const parts: Array<HTMLElement | string> = ["["];
+      sorted.forEach((c, i) => parts.push(...(i ? [", "] : []), h("span", { title: facts[c] ?? "" }, `${c + 1}`)));
+      parts.push("]");
+      return h("sup.cite", ...parts);
+    };
     const source =
       r.source === "llm"
         ? `Written by Claude from ${facts.length} logged facts, then checked: ${r.dropped.length ? `${r.dropped.length} sentence${r.dropped.length > 1 ? "s" : ""} removed` : "every sentence cites its facts and states no number they don't contain"}.${r.costUsd ? ` $${r.costUsd.toFixed(4)}.` : ""}`
@@ -1831,7 +1838,7 @@ export class App {
     if (r.note) out.push(h("p.small.muted", r.note));
     for (const sec of r.sections) {
       out.push(h("h3", sec.title));
-      out.push(h("ul", ...sec.sentences.map((x) => h("li", `${x.text} `, ...x.cites.map(cite)))));
+      out.push(h("ul", ...sec.sentences.map((x) => h("li", `${x.text} `, cites(x.cites)))));
     }
     if (r.dropped.length)
       out.push(
@@ -2208,6 +2215,7 @@ export class App {
       h("p", h("b", "No AI in the control loop. "), "Work is allocated by a contract-net auction, paths by A* on the fleet's shared map, traffic by cell reservations and one-lane corridor locks with deadlock breaking. A deterministic safety layer stops machines near perceived people and always overrides."),
       h("p", h("b", "Honest perception. "), "Machines never read ground truth for dynamic things. Sensors have range, field of view, occlusion, noise, misclassification and ghosts; detections from every machine (and the drone) are fused into shared tracks. The machine's-eye view (E) shows one machine's raw detections next to the truth; the fleet's-belief view (B) shows the whole map as the fleet knows it."),
       h("p", h("b", "Degrading safely. "), "Dust shortens sensor reach, so machines slow to stop within what they can still see. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."),
+      h("p", h("b", "Shift report. "), "The report is built from numbered facts the simulation logged. Every sentence cites its facts. Claude may write it, but a check removes any sentence that cites nothing or states a number its cited facts don't contain, so it can word things, not invent them."),
       h("p", h("b", "Learning from the operator. "), "Every hand-over pairs the engine's answer with the operator's. Where the operator kept agreeing, the Decisions tab suggests a lower hand-over threshold for that kind of decision and how many calls it would have saved; applying it is a recorded command. Decisions about people are never relaxed this way."),
       h("p", h("b", "Fuel and maintenance. "), "Machines burn fuel and run warm. Below a reserve plus one typical job a machine takes no new work and refuels. A hydraulic fault shows as a rising oil temperature: from 85 °C no new work, at 95 °C it is pulled off work with a predicted time to failure and sent to the workshop. Left alone, it fails at 110 °C."),
       h("p", h("b", "Blasting. "), "A declared blast puts up an exclusion zone the planner treats as a hard no-go. Machines inside drop work that keeps them there and drive out; work behind the barrier waits off the ramp. The shot fires after the countdown only if no machine or person is inside, and it is held (then postponed after 3 minutes) otherwise. The all-clear comes 15 s after the shot."),

@@ -38,6 +38,9 @@ describe("API server", () => {
     expect((await post("/api/explain", { machineId: "T1", facts: [] })).status).toBe(400);
     expect((await post("/api/explain", { machineId: "T1", facts: ["x".repeat(600)] })).status).toBe(400);
     expect((await post("/api/explain", { machineId: "T1", facts: ["T1 is parked."] })).status).toBe(503);
+    expect((await post("/api/report", { facts: [] })).status).toBe(400);
+    expect((await post("/api/report", { facts: Array(81).fill("x") })).status).toBe(400);
+    expect((await post("/api/report", { facts: ["Tonnes delivered in total: 240 t."] })).status).toBe(503);
   });
 
   it("answers bad paths with 400, not a crash", async () => {

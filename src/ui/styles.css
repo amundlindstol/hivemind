@@ -1502,7 +1502,8 @@ table.grid td.wrap {
 
 .report-modal .card {
   width: min(760px, 94%);
-  max-height: 86vh;
+  max-height: calc(100% - 32px);
+  box-sizing: border-box;
   overflow: auto;
 }
 .report-head {

@@ -88,6 +88,13 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
   stops in the one cell it already holds (it can't get new reservations), its job goes
   back to the auction, its scans stop reaching the shared map, and others route around
   it. The link comes back on its own and it rejoins the work.
+- **📋 Shift report** (key `r`): a report built only from what the simulation
+  logged: numbered facts (tonnes, tasks, incidents, e-stops, breakdowns, services,
+  refuels, blasts, decisions, per-machine figures), and sections whose every
+  sentence cites them. Without a key it is a template. With one, Claude writes it
+  from the same facts, and a check drops any sentence that cites nothing or states a
+  number its cited facts don't contain (shown as removed). Copy or download it as
+  Markdown.
 - **Learning from the operator** (Decisions tab): every hand-over is a labelled
   example, the engine's answer next to the operator's. Per kind of decision it counts
   agreements and overrides; where the operator kept agreeing, it suggests the

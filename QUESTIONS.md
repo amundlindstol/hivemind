@@ -239,3 +239,16 @@ never relaxed. Thresholds are per decision kind, not per engine.
   keep handing those over.
 - **Questions:** should thresholds be per engine too (Claude vs rules vs Jev)? Should
   the learning persist across sessions (e.g. saved on the server)?
+
+## 21. Shift report
+
+Facts come from metrics, tasks, per-machine stats and a journal of notable events
+(up to 4000; older ones are dropped and the report says from when it counts).
+Claude's version uses the decision model (cheap) and is checked in the browser:
+sentences without citations, with unknown citations or with a number not found in
+their cited facts are removed and listed. Numbers written as words are not checked.
+
+- **Default:** template immediately, Claude's version replaces it when it arrives
+  (if the server has a key).
+- **Questions:** should the report cover the whole session or only the last
+  mission? Should it be emailed or saved on the server at the end of a shift?
