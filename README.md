@@ -82,6 +82,12 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
 - **Breakdown tool:** break a truck mid-trip; its work goes back to the auction.
   Break the excavator during a clear task and the task says it's stalled until you
   repair it.
+- **Machine's eye** (key `e`): click a machine and see what it sees. A camera on
+  its cab (the drone looks straight down) shows the scene, with its last scan drawn
+  on top: each detection with class and confidence where the sensor placed it, and
+  graded against ground truth: correct, misclassified, false positive, or a person
+  it missed or can't see behind terrain. The cells it saw are tinted on the map.
+  Machines never read ground truth; the grading is only for you.
 - **Layers:** sensors, fleet beliefs, map freshness, cell reservations.
 - **Decisions tab:** every decision with engine, latency, cost, and the rule engine's
   shadow answer for comparison.

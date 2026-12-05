@@ -19,6 +19,7 @@ const api: DirectorApi = {
   breakMachine: (id) => sim.enqueue({ type: "breakMachine", machineId: id }),
   repair: (id) => sim.enqueue({ type: "repairMachine", machineId: id }),
   select: () => {},
+  lookFrom: () => {},
   layer: () => {},
   tab: () => {},
 };

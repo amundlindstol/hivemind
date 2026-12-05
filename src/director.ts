@@ -16,7 +16,9 @@ export interface DirectorApi {
   breakMachine(id: string): void;
   repair(id: string): void;
   select(id: string | null): void;
-  layer(name: "sensors" | "freshness" | "paths" | "tracks", on: boolean): void;
+  /** Select the working ground machine nearest a cell and show its machine's-eye view. */
+  lookFrom(x: number, y: number): void;
+  layer(name: "sensors" | "freshness" | "paths" | "tracks" | "eye", on: boolean): void;
   tab(name: "events" | "decisions" | "productivity"): void;
 }
 
@@ -36,13 +38,20 @@ export const SHOWCASE: DirectorStep[] = [
       a.layer("sensors", true);
     },
   },
-  { at: 62, caption: "Cyan rings are what the fleet believes. Any machine's sensors (or the drone overhead) update the shared map for everyone." },
+  {
+    at: 62,
+    caption: "Machine's eye: what the nearest machine actually sees. Boxes are its own detections, noise and doubt included. Cyan rings are the fused, shared map.",
+    action: (a) => a.lookFrom(14, 20),
+  },
+  { at: 74, caption: "Any machine's sensors (or the drone overhead) update the shared map for everyone. One machine's miss is covered by another's sighting." },
   { at: 80, caption: "The safety layer is deterministic and always wins: machines stop near people, then decide (wait / reroute / ask a human) when the stop drags on." },
   {
     at: 110,
     caption: "A rockfall blocks the north haul road. Again, the fleet only knows once a sensor sees it.",
     action: (a) => {
       a.layer("sensors", false);
+      a.layer("eye", false);
+      a.select(null);
       a.debris(30, 8);
       a.debris(30, 9);
     },

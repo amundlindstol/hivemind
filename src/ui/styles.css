@@ -1009,3 +1009,155 @@ table.grid td.wrap {
     max-width: none;
   }
 }
+
+/* Machine's eye: the selected machine's sensor view, drawn by the 3D view into .eye-frame. */
+.eye {
+  position: absolute;
+  right: 10px;
+  top: 44px;
+  z-index: 6;
+  width: 360px;
+  max-width: calc(100% - 20px);
+  border: 1px solid #4a5666;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+}
+.eye-head,
+.eye-key,
+.eye-foot {
+  background: rgb(20, 25, 32);
+}
+.eye-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 6px 5px 10px;
+  font-size: 12px;
+}
+.eye-title {
+  font-weight: 600;
+}
+.eye-close {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+}
+.eye-close:hover {
+  color: var(--text);
+}
+.eye-frame {
+  position: relative;
+  height: 210px;
+  overflow: hidden;
+  /* Transparent: the WebGL canvas underneath shows the machine's camera here. */
+  background: transparent;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+.eye-box {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border: 2px solid #3ddc97;
+  border-radius: 3px;
+  pointer-events: none;
+}
+.eye-box span {
+  position: absolute;
+  left: -2px;
+  bottom: 100%;
+  white-space: nowrap;
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 3px 3px 3px 0;
+  background: #3ddc97;
+  color: #0d1117;
+  font-weight: 600;
+}
+.eye-box.k-misclassified {
+  border-color: #f2c14e;
+}
+.eye-box.k-misclassified span {
+  background: #f2c14e;
+}
+.eye-box.k-ghost {
+  border-color: #ff4d4f;
+  border-style: dashed;
+}
+.eye-box.k-ghost span {
+  background: #ff4d4f;
+  color: #fff;
+}
+.eye-box.k-missed,
+.eye-box.k-occluded {
+  border-color: #9aa4af;
+  border-style: dashed;
+}
+.eye-box.k-missed span,
+.eye-box.k-occluded span {
+  background: #9aa4af;
+}
+.eye-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  padding: 5px 10px 0;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.eye-key span::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 7px;
+  margin-right: 4px;
+  border: 2px solid #3ddc97;
+  border-radius: 2px;
+  vertical-align: -1px;
+}
+.eye-key .k-misclassified::before {
+  border-color: #f2c14e;
+}
+.eye-key .k-ghost::before {
+  border-color: #ff4d4f;
+  border-style: dashed;
+}
+.eye-key .k-missed::before {
+  border-color: #9aa4af;
+  border-style: dashed;
+}
+.eye-foot {
+  padding: 4px 10px 8px;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+@media (max-width: 700px) {
+  .eye {
+    width: 240px;
+  }
+  .eye-frame {
+    height: 140px;
+  }
+  .eye-foot {
+    display: none;
+  }
+}
+.eye-box.edge {
+  border: 0;
+}
+.eye-box.edge span {
+  bottom: auto;
+  top: 0;
+  border-radius: 3px;
+}
+.eye-box.edge.right span {
+  left: auto;
+  right: 0;
+}

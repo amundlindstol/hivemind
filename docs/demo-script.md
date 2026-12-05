@@ -45,6 +45,14 @@ Drag the 👷 from the toolbar onto the haul road in front of a truck.
 > stops. If the stop drags on, the truck asks a typed question: wait, reroute or call
 > the operator?"
 
+Click the truck and press `e` (or the **👁 machine's eye** chip).
+
+> "This is the truck's own view. The boxes are its detections: class, confidence, and
+> where the sensor puts the person, noise included. Sometimes it's only 'unknown', or
+> it misses a scan entirely; walls block line of sight. The colours grade it against
+> ground truth for us; the truck never sees that. One machine's doubt is covered by
+> repeated sightings from the others in the shared map."
+
 Open the **Decisions** tab: engine, confidence, latency, and the rule engine's
 shadow answer.
 

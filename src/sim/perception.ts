@@ -29,6 +29,22 @@ export interface Detection {
   machineId: string;
 }
 
+/**
+ * What one machine's last scan saw, kept for the "machine's eye" view. The
+ * `truth` field compares each detection with ground truth (a person's id,
+ * "debris" or "ghost"). Only the view reads this; the fleet never does.
+ */
+export interface ScanRecord {
+  tick: number;
+  /** Cell keys in range, field of view and line of sight. */
+  visible: number[];
+  detections: Array<{ det: Detection; truth: string }>;
+  /** People in view this scan who were not detected. */
+  missed: string[];
+  /** People in range and field of view but hidden behind terrain. */
+  occluded: string[];
+}
+
 export interface PerceptionConfig {
   falsePositiveRate: number;
   personTrackTtlTicks: number;
@@ -53,6 +69,8 @@ export class WorldModel {
   private readonly misses = new Map<number, number>();
   private nextTrackId = 1;
   version = 0;
+  /** Last scan per machine, for the view only (not part of the simulated state). */
+  readonly lastScans = new Map<string, ScanRecord>();
 
   constructor(
     surveyMap: Grid,
@@ -98,13 +116,24 @@ export class WorldModel {
     }
 
     const detections: Detection[] = [];
+    const truthOf: string[] = [];
+    const missed: string[] = [];
+    const occluded: string[] = [];
     const pDetect = (d: number) => Math.max(0, Math.min(0.98, 1.05 - 0.55 * (d / range) ** 2));
 
     for (const p of people) {
       const pc = { x: Math.floor(p.pos.x), y: Math.floor(p.pos.y) };
-      if (!visible.has(cellKey(pc.x, pc.y))) continue;
       const d = Math.hypot(p.pos.x - ox, p.pos.y - oy);
-      if (!rng.chance(pDetect(d))) continue;
+      if (!visible.has(cellKey(pc.x, pc.y))) {
+        const inFov = flies || fov >= Math.PI * 2 - 1e-6 || Math.abs(wrapAngle(Math.atan2(p.pos.y - oy, p.pos.x - ox) - machine.heading)) <= fov / 2;
+        if (d <= range && inFov) occluded.push(p.id);
+        continue;
+      }
+      if (!rng.chance(pDetect(d))) {
+        missed.push(p.id);
+        continue;
+      }
+      truthOf.push(p.id);
       const far = d / range;
       const cls: DetectionClass = rng.chance(far > 0.6 ? 0.45 : far > 0.35 ? 0.12 : 0.02) ? "unknown" : "person";
       detections.push({
@@ -134,6 +163,7 @@ export class WorldModel {
       const d = Math.hypot(x + 0.5 - ox, y + 0.5 - oy);
       if (!rng.chance(pDetect(d))) continue;
       const cls: DetectionClass = rng.chance(d / range > 0.5 ? 0.35 : 0.05) ? "unknown" : "debris";
+      truthOf.push("debris");
       detections.push({ cls, pos: { x: x + 0.5, y: y + 0.5 }, confidence: 0.9 - (d / range) * 0.4, machineId: machine.id });
     }
 
@@ -141,6 +171,7 @@ export class WorldModel {
     if (visible.size > 0 && rng.chance(this.config.falsePositiveRate * (flies ? 0.3 : 1))) {
       const keys = [...visible];
       const k = rng.pick(keys);
+      truthOf.push("ghost");
       detections.push({
         cls: "unknown",
         pos: { x: (k % 4096) + rng.next(), y: Math.floor(k / 4096) + rng.next() },
@@ -150,6 +181,13 @@ export class WorldModel {
     }
 
     for (const det of detections) this.fuse(det, tick);
+    this.lastScans.set(machine.id, {
+      tick,
+      visible: [...visible],
+      detections: detections.map((det, i) => ({ det, truth: truthOf[i]! })),
+      missed,
+      occluded,
+    });
     return detections;
   }
 

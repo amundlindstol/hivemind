@@ -6,7 +6,7 @@ import { decideByRules } from "../ai/providers/rules";
 import { AiHost, type DecisionEngine, type PlannerMode, type PlannerTrace } from "../ai/host";
 import { Director, type DirectorApi, SHOWCASE } from "../director";
 import { type Recording, downloadJson, makeRecording, parseRecording } from "../recording";
-import { SceneView, STATE_COLORS } from "../render/scene";
+import { type EyeBox, SceneView, STATE_COLORS } from "../render/scene";
 import { fingerprint } from "../sim/fingerprint";
 import type { Cell } from "../sim/grid";
 import { productivity, TIME_GROUPS } from "../sim/productivity";
@@ -105,6 +105,10 @@ export class App {
     tabs: h("div.tabs"),
     tabBody: h("div.tab-body"),
     toast: h("div.toast"),
+    eye: h("div.eye", { "aria-live": "off" }),
+    eyeTitle: h("div.eye-title"),
+    eyeFrame: h("div.eye-frame"),
+    eyeFoot: h("div.eye-foot"),
     healthNote: h("span.badge", "AI: checking…"),
   };
 
@@ -115,6 +119,8 @@ export class App {
     this.buildLayout();
     this.view = new SceneView(this.el.view, this.sim);
     this.view.onSelect = (id) => this.select(id);
+    this.view.eyeFrame = this.el.eyeFrame;
+    this.view.onEyeBoxes = (boxes) => this.drawEyeBoxes(boxes);
     this.bindViewport();
     this.bindKeys();
     this.host.listeners.push(() => this.refreshPlanner());
@@ -240,6 +246,7 @@ export class App {
       ["freshness", "freshness"],
       ["reservations", "reservations"],
       ["labels", "labels"],
+      ["eye", "👁 machine's eye"],
     ];
     for (const [k, label] of layerDefs) {
       const b = h("button", { on: { click: () => this.toggleLayer(k) } }, label);
@@ -261,7 +268,19 @@ export class App {
       h("span", h("span.dot", { style: { background: "#5ce1e6" } }), "perceived person"),
       h("span", h("span.dot", { style: { background: "#f2c14e" } }), "unknown object"),
     );
-    el.view.append(h("div.toolbar", el.toolBtns, el.toolHint, el.caption), el.layers, el.hud, legend, el.operator, el.toast);
+    el.eye.append(
+      h("div.eye-head", el.eyeTitle, h("button.eye-close", { title: "Close the machine's-eye view (E)", "aria-label": "Close", on: { click: () => this.toggleLayer("eye") } }, "×")),
+      el.eyeFrame,
+      h(
+        "div.eye-key",
+        h("span.k-correct", "detected"),
+        h("span.k-misclassified", "misclassified"),
+        h("span.k-ghost", "false positive"),
+        h("span.k-missed", "missed / hidden"),
+      ),
+      el.eyeFoot,
+    );
+    el.view.append(h("div.toolbar", el.toolBtns, el.toolHint, el.caption), el.layers, el.eye, el.hud, legend, el.operator, el.toast);
 
     const tabs: Array<[Tab, string]> = [
       ["events", "Event log"],
@@ -301,7 +320,7 @@ export class App {
           h("li", h("b", "System 2 (slow): "), "an LLM turns your request into a typed task graph. A validator rejects bad plans and the LLM repairs them."),
           h("li", h("b", "The hive: "), "deterministic code allocates work by auction, plans paths and manages traffic. No AI in the control loop."),
           h("li", h("b", "System 1 (fast): "), "when a machine hits an ambiguous situation, a fast typed decision engine answers with a confidence. Low confidence goes to you, the remote operator."),
-          h("li", h("b", "Safety: "), "machines only know what their sensors (or the drone) have seen. A deterministic safety layer always overrides."),
+          h("li", h("b", "Safety: "), "machines only know what their sensors (or the drone) have seen. Press E on a selected machine to see through its eyes. A deterministic safety layer always overrides."),
         ),
         h(
           "div.row",
@@ -349,7 +368,78 @@ export class App {
 
   private toggleLayer(k: keyof SceneView["layers"]): void {
     this.view.layers[k] = !this.view.layers[k];
+    if (k === "eye" && this.view.layers.eye && !this.view.selected) {
+      // Nothing selected: look through the busiest working truck.
+      const pick = this.sim.machines.find((m) => m.spec.kind === "truck" && !m.broken && m.speed > 0.1) ?? this.sim.machines.find((m) => !m.broken);
+      if (pick) this.select(pick.id);
+    }
     this.refreshControls();
+    this.refreshEye();
+  }
+
+  // ------------------------------------------------------- machine's eye
+
+  private eyeBoxEls: HTMLDivElement[] = [];
+
+  /** Show or hide the machine's-eye inset and refresh its caption. */
+  private refreshEye(): void {
+    const el = this.el;
+    const m = this.view.layers.eye && this.view.selected ? this.sim.machine(this.view.selected) : undefined;
+    el.eye.style.display = m ? "" : "none";
+    if (!m) return;
+    // Sit next to the layer chips, however many rows they wrap to: under them
+    // when they are at the top of the view, above them when they are at the bottom (phones).
+    const view = el.view as HTMLElement;
+    const chipsLow = el.layers.offsetTop > view.clientHeight / 2;
+    const top = chipsLow ? "auto" : `${el.layers.offsetTop + el.layers.offsetHeight + 8}px`;
+    const bottom = chipsLow ? `${view.clientHeight - el.layers.offsetTop + 8}px` : "auto";
+    if (el.eye.style.top !== top) el.eye.style.top = top;
+    if (el.eye.style.bottom !== bottom) el.eye.style.bottom = bottom;
+    const fov = m.spec.sensorFov >= Math.PI * 2 - 1e-6 ? "360°" : `${Math.round((m.spec.sensorFov * 180) / Math.PI)}°`;
+    const title = `${m.id}'s eye · ${m.spec.sensorRange} m · ${fov}${m.spec.flies ? " · looking down" : " · needs line of sight"}`;
+    if (el.eyeTitle.textContent !== title) el.eyeTitle.textContent = title;
+    const rec = this.sim.world.lastScans.get(m.id);
+    let foot: string;
+    if (m.broken) foot = "Sensors offline: the machine is broken. The rest of the fleet keeps the shared map up to date.";
+    else if (!rec) foot = "No scan yet.";
+    else {
+      const n = rec.detections.length;
+      const ghosts = rec.detections.filter((d) => d.truth === "ghost").length;
+      const wrong = rec.detections.filter((d) => d.truth !== "ghost" && d.det.cls === "unknown").length;
+      const parts = [`${rec.visible.length} cells in view`, `${n} detection${n === 1 ? "" : "s"}`];
+      if (wrong) parts.push(`${wrong} unsure`);
+      if (ghosts) parts.push(`${ghosts} false positive`);
+      if (rec.missed.length) parts.push(`${rec.missed.length} missed`);
+      if (rec.occluded.length) parts.push(`${rec.occluded.length} hidden`);
+      foot = `This scan: ${parts.join(" · ")}. Boxes sit where the sensor places things, noise included. Detections feed the shared map; repeated sightings by any machine build confidence.`;
+    }
+    if (el.eyeFoot.textContent !== foot) el.eyeFoot.textContent = foot;
+  }
+
+  /** Boxes over the inset, one per detection or missed person, from the scene's projection. */
+  private drawEyeBoxes(boxes: EyeBox[]): void {
+    const frame = this.el.eyeFrame;
+    while (this.eyeBoxEls.length < boxes.length) {
+      const d = h("div.eye-box") as HTMLDivElement;
+      d.append(h("span"));
+      frame.append(d);
+      this.eyeBoxEls.push(d);
+    }
+    this.eyeBoxEls.forEach((d, i) => {
+      const b = boxes[i];
+      if (!b) {
+        d.style.display = "none";
+        return;
+      }
+      d.style.display = "";
+      d.className = `eye-box k-${b.kind}`;
+      // Edge markers carry their side as extra classes ("missed edge left").
+      d.style.transform = `translate(${b.x.toFixed(1)}px, ${b.y.toFixed(1)}px)`;
+      d.style.width = `${b.w.toFixed(1)}px`;
+      d.style.height = `${b.h.toFixed(1)}px`;
+      const label = d.firstChild as HTMLSpanElement;
+      if (label.textContent !== b.text) label.textContent = b.text;
+    });
   }
 
   private setTab(t: Tab): void {
@@ -368,6 +458,7 @@ export class App {
     if (changed && id) this.view.zoomTo(22);
     else if (changed && !id) this.view.zoomTo(46);
     this.refreshFleet(true);
+    this.refreshEye();
   }
 
   private toast(text: string): void {
@@ -402,7 +493,7 @@ export class App {
     // Listen on the whole view, not just the canvas: machine labels sit on top of it, and
     // a wrench dropped on a truck's label should still hit the truck.
     const view = this.el.view as HTMLElement;
-    const overPanel = (e: Event) => !!(e.target as HTMLElement).closest?.(".toolbar, .layers, .hud, .legend, .operator");
+    const overPanel = (e: Event) => !!(e.target as HTMLElement).closest?.(".toolbar, .layers, .hud, .legend, .operator, .eye");
     view.addEventListener("dragover", (e) => {
       const tool = this.dragging;
       if (!tool || overPanel(e)) return;
@@ -470,6 +561,7 @@ export class App {
       else if (e.key === "Escape") this.select(null);
       else if (e.key === "s") this.toggleLayer("sensors");
       else if (e.key === "f") this.toggleLayer("freshness");
+      else if (e.key === "e") this.toggleLayer("eye");
       else if (e.key === "n") this.skip(60);
     });
   }
@@ -512,6 +604,17 @@ export class App {
       breakMachine: (id) => this.sim.enqueue({ type: "breakMachine", machineId: id }),
       repair: (id) => this.sim.enqueue({ type: "repairMachine", machineId: id }),
       select: (id) => this.select(id),
+      lookFrom: (x, y) => {
+        // Prefer a machine whose last scan actually picked up someone; else the nearest one.
+        const sees = (m: Machine) => (this.sim.world.lastScans.get(m.id)?.detections ?? []).some((d) => d.truth !== "ghost" && d.truth !== "debris");
+        const dist = (m: Machine) => Math.hypot(m.pos.x - x, m.pos.y - y) - (sees(m) ? 100 : 0);
+        const near = this.sim.machines.filter((m) => !m.broken && !m.spec.flies).sort((a, b) => dist(a) - dist(b))[0];
+        if (!near) return;
+        this.select(near.id);
+        this.view.layers.eye = true;
+        this.refreshControls();
+        this.refreshEye();
+      },
       layer: (name, on) => {
         this.view.layers[name] = on;
         this.refreshControls();
@@ -690,6 +793,7 @@ export class App {
     this.refreshHud();
     this.refreshOperator();
     this.refreshTab();
+    this.refreshEye();
   }
 
   private refreshControls(): void {
@@ -1009,7 +1113,7 @@ export class App {
       h("p", h("b", "Why this demo: "), "real autonomous fleets need more than a clever model. They need typed interfaces between AI and machines, deterministic safety, traffic management, honest perception and a human in the loop when the system is unsure. This is a small, end-to-end version of that stack."),
       h("p", h("b", "Two speeds of thinking. "), "The mission planner (System 2) is an LLM that outputs a typed task graph via structured outputs. A strict schema plus a semantic validator (routes, capacities, materials, dependencies) rejects bad plans and feeds the errors back for repair. Per-machine decisions (System 1) are small typed questions answered by a rule engine, Claude, or a dedicated decision model like Jev, each with a confidence. Below a threshold the question goes to a remote operator."),
       h("p", h("b", "No AI in the control loop. "), "Work is allocated by a contract-net auction, paths by A* on the fleet's shared map, traffic by cell reservations and one-lane corridor locks with deadlock breaking. A deterministic safety layer stops machines near perceived people and always overrides."),
-      h("p", h("b", "Honest perception. "), "Machines never read ground truth for dynamic things. Sensors have range, field of view, occlusion, noise, misclassification and ghosts; detections from every machine (and the drone) are fused into shared tracks."),
+      h("p", h("b", "Honest perception. "), "Machines never read ground truth for dynamic things. Sensors have range, field of view, occlusion, noise, misclassification and ghosts; detections from every machine (and the drone) are fused into shared tracks. The machine's-eye view (E) shows one machine's raw detections next to the truth."),
       h("p", h("b", "Deterministic and replayable. "), "The simulation is a pure function of (seed, timed commands). Plans and decisions enter as commands, so every run can be exported and replayed exactly without calling a model again."),
     );
   }

@@ -18,6 +18,19 @@ export interface Layers {
   tracks: boolean;
   reservations: boolean;
   labels: boolean;
+  /** "Machine's eye": the selected machine's own sensor view. */
+  eye: boolean;
+}
+
+/** One box drawn over the machine's-eye inset, in inset pixels. */
+export interface EyeBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** correct | misclassified | ghost | missed | occluded */
+  kind: string;
+  text: string;
 }
 
 export const STATE_COLORS: Record<MachineState, number> = {
@@ -68,7 +81,7 @@ export class SceneView {
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
   readonly controls: OrbitControls;
-  layers: Layers = { paths: true, sensors: false, freshness: false, tracks: true, reservations: false, labels: true };
+  layers: Layers = { paths: true, sensors: false, freshness: false, tracks: true, reservations: false, labels: true, eye: false };
   selected: string | null = null;
   follow = false;
   private zoomTarget: number | null = null;
@@ -87,6 +100,13 @@ export class SceneView {
   private terrainSignature = "";
   private lastShade = -1;
   private time = 0;
+  /** Inset element the machine's-eye camera draws into (its rect, over the canvas). */
+  eyeFrame: HTMLElement | null = null;
+  /** Called after each eye render with the boxes to draw over the inset. */
+  onEyeBoxes: ((boxes: EyeBox[]) => void) | null = null;
+  private readonly eyeCamera = new THREE.PerspectiveCamera(70, 1.6, 0.25, 60);
+  private readonly eyeCells: THREE.InstancedMesh;
+  private readonly eyeDummy = new THREE.Object3D();
 
   constructor(
     private readonly container: HTMLElement,
@@ -144,6 +164,15 @@ export class SceneView {
       new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.25, depthWrite: false }),
     );
     this.hoverMarker.visible = false;
+    this.eyeCells = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(0.94, 0.05, 0.94),
+      new THREE.MeshBasicMaterial({ color: 0x7ee0ff, transparent: true, opacity: 0.3, depthWrite: false }),
+      700,
+    );
+    this.eyeCells.frustumCulled = false;
+    this.eyeCells.renderOrder = 2;
+    this.eyeCells.count = 0;
+    this.scene.add(this.eyeCells);
     this.scene.add(this.hoverMarker, this.overlay, this.dynamicTerrain, this.trackGroup);
 
     this.build();
@@ -346,8 +375,161 @@ export class SceneView {
       }
     }
     this.controls.update();
+    this.updateEyeFootprint();
     this.renderer.render(this.scene, this.camera);
     this.labels.render(this.scene, this.camera);
+    this.renderEye();
+  }
+
+  /** The machine the eye view looks through, if the layer is on and one is selected. */
+  private eyeMachine(): Machine | null {
+    if (!this.layers.eye || !this.selected) return null;
+    return this.sim.machine(this.selected) ?? null;
+  }
+
+  /** Tint the cells the selected machine saw in its last scan (range, field of view and line of sight). */
+  private updateEyeFootprint(): void {
+    const m = this.eyeMachine();
+    const rec = m && !m.broken ? this.sim.world.lastScans.get(m.id) : undefined;
+    if (!rec) {
+      this.eyeCells.count = 0;
+      return;
+    }
+    let n = 0;
+    for (const k of rec.visible) {
+      if (n >= 700) break;
+      const x = k % 4096;
+      const y = Math.floor(k / 4096);
+      this.eyeDummy.position.set(x + 0.5, Math.max(elevation(x + 0.5, y + 0.5), this.topAt({ x, y })) + 0.07, y + 0.5);
+      this.eyeDummy.updateMatrix();
+      this.eyeCells.setMatrixAt(n++, this.eyeDummy.matrix);
+    }
+    this.eyeCells.count = n;
+    this.eyeCells.instanceMatrix.needsUpdate = true;
+  }
+
+  /**
+   * Draw the selected machine's viewpoint into the inset rectangle: a camera on
+   * the cab looking along the heading (the drone looks straight down). Overlays,
+   * the machine itself and the planning layers are hidden, so the inset shows
+   * the raw scene; the app draws the scan's detections over it.
+   */
+  private renderEye(): void {
+    const m = this.eyeMachine();
+    const frame = this.eyeFrame;
+    const labelLayer = this.labels.domElement;
+    if (!m || !frame || frame.offsetWidth === 0) {
+      if (labelLayer.style.clipPath) labelLayer.style.clipPath = "";
+      return;
+    }
+    const v = this.machineViews.get(m.id);
+    if (!v) return;
+    const canvasRect = this.renderer.domElement.getBoundingClientRect();
+    const r = frame.getBoundingClientRect();
+    const w = Math.round(r.width);
+    const hgt = Math.round(r.height);
+    if (w < 20 || hgt < 20) return;
+    const left = Math.round(r.left - canvasRect.left);
+    const bottom = Math.round(canvasRect.bottom - r.bottom);
+    // Keep the main view's labels out of the inset.
+    const top = Math.round(r.top - canvasRect.top);
+    const W = Math.round(canvasRect.width);
+    const H = Math.round(canvasRect.height);
+    const clip = `path(evenodd, "M0 0H${W}V${H}H0Z M${left} ${top}h${w}v${hgt}h${-w}Z")`;
+    if (labelLayer.style.clipPath !== clip) labelLayer.style.clipPath = clip;
+
+    const cam = this.eyeCamera;
+    const p = v.model.root.position;
+    const h = -v.model.root.rotation.y;
+    cam.aspect = w / hgt;
+    if (m.spec.flies) {
+      const ground = Math.max(elevation(p.x, p.z), 0);
+      cam.fov = 2 * THREE.MathUtils.radToDeg(Math.atan(m.spec.sensorRange / 14 / Math.max(1, cam.aspect)));
+      cam.position.set(p.x, ground + 14, p.z);
+      cam.up.set(Math.cos(h), 0, Math.sin(h));
+      cam.lookAt(p.x, ground, p.z);
+    } else {
+      // Horizontal field of view: the sensor's, capped at what a flat camera can show.
+      const hfov = Math.min(m.spec.sensorFov, THREE.MathUtils.degToRad(110));
+      cam.fov = 2 * THREE.MathUtils.radToDeg(Math.atan(Math.tan(hfov / 2) / cam.aspect));
+      const fx = Math.cos(h);
+      const fz = Math.sin(h);
+      cam.position.set(p.x + fx * 0.5, p.y + 1.25, p.z + fz * 0.5);
+      cam.up.set(0, 1, 0);
+      cam.lookAt(p.x + fx * 8, elevation(p.x + fx * 8, p.z + fz * 8) + 0.2, p.z + fz * 8);
+    }
+    cam.far = m.spec.sensorRange * 3 + 20;
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+
+    const hidden: THREE.Object3D[] = [v.model.root, this.trackGroup, this.overlay, this.eyeCells, this.hoverMarker];
+    for (const mv of this.machineViews.values()) hidden.push(mv.path, mv.sensor);
+    const was = hidden.map((o) => o.visible);
+    for (const o of hidden) o.visible = false;
+    const fog = this.scene.fog;
+    this.scene.fog = null;
+    this.renderer.setScissorTest(true);
+    this.renderer.setScissor(left, bottom, w, hgt);
+    this.renderer.setViewport(left, bottom, w, hgt);
+    this.renderer.render(this.scene, cam);
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, canvasRect.width, canvasRect.height);
+    this.scene.fog = fog;
+    hidden.forEach((o, i) => (o.visible = was[i]!));
+
+    this.onEyeBoxes?.(this.eyeBoxes(m, w, hgt));
+  }
+
+  /** Project the last scan's detections, and the people it missed, into inset pixels. */
+  private eyeBoxes(m: Machine, w: number, hgt: number): EyeBox[] {
+    const rec = this.sim.world.lastScans.get(m.id);
+    if (!rec || m.broken) return [];
+    const cam = this.eyeCamera;
+    const boxes: EyeBox[] = [];
+    const v3 = new THREE.Vector3();
+    const hfov = Math.min(m.spec.sensorFov, THREE.MathUtils.degToRad(110));
+    const project = (x: number, z: number, height: number, width: number, kind: string, text: string) => {
+      if (!m.spec.flies) {
+        // Sensed but outside the camera's window (wide sensors): pin a marker to the nearer edge.
+        const bearing = Math.atan2(z - m.pos.y, x - m.pos.x) - m.heading;
+        const rel = Math.atan2(Math.sin(bearing), Math.cos(bearing));
+        if (Math.abs(rel) > hfov / 2) {
+          const right = rel > 0;
+          const y = hgt * 0.55 + boxes.filter((b) => b.w === 0).length * 18;
+          boxes.push({ x: right ? w - 4 : 4, y, w: 0, h: 0, kind: `${kind} edge ${right ? "right" : "left"}`, text: right ? `${text} ▶` : `◀ ${text}` });
+          return;
+        }
+      }
+      const g = elevation(x, z);
+      v3.set(x, g, z).project(cam);
+      if (v3.z > 1 || v3.z < -1) return;
+      const bx = ((v3.x + 1) / 2) * w;
+      const by = ((1 - v3.y) / 2) * hgt;
+      v3.set(x, g + height, z).project(cam);
+      const ty = ((1 - v3.y) / 2) * hgt;
+      let bh = Math.abs(by - ty);
+      if (m.spec.flies) bh = Math.max(14, (width / (2 * 14 * Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)))) * hgt);
+      const bw = m.spec.flies ? bh : Math.max(10, bh * width / height);
+      const cy = m.spec.flies ? by : by - bh / 2;
+      if (bx < -bw || bx > w + bw || cy < -bh || cy > hgt + bh) return;
+      boxes.push({ x: bx - bw / 2, y: cy - bh / 2, w: bw, h: Math.max(12, bh), kind, text });
+    };
+    const people = new Map(this.sim.people.map((p) => [p.id, p]));
+    for (const { det, truth } of rec.detections) {
+      const pct = `${Math.round(det.confidence * 100)}%`;
+      if (truth === "ghost") project(det.pos.x, det.pos.y, 0.5, 0.5, "ghost", `${det.cls} ${pct} · false positive`);
+      else if (truth === "debris") project(det.pos.x, det.pos.y, 1.0, 1.0, det.cls === "debris" ? "correct" : "misclassified", det.cls === "debris" ? `debris ${pct}` : `unknown ${pct} (is debris)`);
+      else project(det.pos.x, det.pos.y, 0.5, 0.32, det.cls === "person" ? "correct" : "misclassified", det.cls === "person" ? `person ${pct}` : `unknown ${pct} (is a person)`);
+    }
+    for (const id of rec.missed) {
+      const p = people.get(id);
+      if (p) project(p.pos.x, p.pos.y, 0.5, 0.32, "missed", "missed this scan");
+    }
+    for (const id of rec.occluded) {
+      const p = people.get(id);
+      if (p) project(p.pos.x, p.pos.y, 0.5, 0.32, "occluded", "hidden: no line of sight");
+    }
+    return boxes;
   }
 
   private syncTerrain(): void {
