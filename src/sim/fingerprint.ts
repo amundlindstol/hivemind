@@ -14,6 +14,7 @@ export function fingerprint(sim: Simulation): string {
     metrics: sim.metrics,
     tracks: sim.world.tracks.length,
     rng: sim.rng.getState(),
+    ...(sim.dust ? { dust: sim.dust } : {}),
   });
   // FNV-1a, 32 bit.
   let h = 2166136261;

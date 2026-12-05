@@ -51,6 +51,9 @@ export interface PerceptionConfig {
   debrisConfirmHits: number;
 }
 
+/** Reach of the proximity sensor ring, in cells (8 m). */
+export const PROXIMITY_RANGE = 1.6;
+
 export const DEFAULT_PERCEPTION: PerceptionConfig = {
   falsePositiveRate: 0.004,
   personTrackTtlTicks: 25,
@@ -90,8 +93,13 @@ export class WorldModel {
   }
 
   /** Scan from one machine and fuse the result. */
-  scan(machine: Machine, truth: Grid, people: readonly Person[], tick: number, rng: Rng): Detection[] {
-    const { sensorRange: range, sensorFov: fov } = machine.spec;
+  /**
+   * `rangeFactor` scales the sensor's reach (dust); `noise` (0..1) makes ghosts and
+   * misclassification more likely.
+   */
+  scan(machine: Machine, truth: Grid, people: readonly Person[], tick: number, rng: Rng, rangeFactor = 1, noise = 0): Detection[] {
+    const fov = machine.spec.sensorFov;
+    const range = machine.spec.sensorRange * rangeFactor;
     const flies = machine.spec.flies;
     const ox = machine.pos.x;
     const oy = machine.pos.y;
@@ -135,7 +143,7 @@ export class WorldModel {
       }
       truthOf.push(p.id);
       const far = d / range;
-      const cls: DetectionClass = rng.chance(far > 0.6 ? 0.45 : far > 0.35 ? 0.12 : 0.02) ? "unknown" : "person";
+      const cls: DetectionClass = rng.chance(Math.min(0.9, (far > 0.6 ? 0.45 : far > 0.35 ? 0.12 : 0.02) * (1 + noise))) ? "unknown" : "person";
       detections.push({
         cls,
         pos: { x: p.pos.x + rng.gaussian(0, 0.15), y: p.pos.y + rng.gaussian(0, 0.15) },
@@ -168,7 +176,7 @@ export class WorldModel {
     }
 
     // Sensor ghosts.
-    if (visible.size > 0 && rng.chance(this.config.falsePositiveRate * (flies ? 0.3 : 1))) {
+    if (visible.size > 0 && rng.chance(this.config.falsePositiveRate * (flies ? 0.3 : 1) * (1 + 3 * noise))) {
       const keys = [...visible];
       const k = rng.pick(keys);
       truthOf.push("ghost");
@@ -189,6 +197,21 @@ export class WorldModel {
       occluded,
     });
     return detections;
+  }
+
+  /**
+   * Short-range 360° proximity sensor (radar/ultrasonic ring) on ground machines. It
+   * can't classify and doesn't feed the shared map; it only reports how close the
+   * nearest return is, so a machine never moves off with someone in its blind spot.
+   */
+  proximity(machine: Machine, people: readonly Person[], rng: Rng): number {
+    let nearest = Infinity;
+    for (const p of people) {
+      const d = Math.hypot(p.pos.x - machine.pos.x, p.pos.y - machine.pos.y);
+      if (d > PROXIMITY_RANGE || d >= nearest) continue;
+      if (rng.chance(0.97)) nearest = d;
+    }
+    return nearest;
   }
 
   private lineOfSight(truth: Grid, a: Cell, b: Cell): boolean {

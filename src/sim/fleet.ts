@@ -50,6 +50,7 @@ export function createMachine(entry: FleetEntry, home: Cell): Machine {
     broken: false,
     safetyFactor: 1,
     estopTicks: 0,
+    proximity: Infinity,
     clearTicks: 0,
     waitTicks: 0,
     idleTicks: 0,

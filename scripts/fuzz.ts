@@ -12,9 +12,12 @@ const prompts = [
 ];
 const setTimeoutTick: [number, string][] = [];
 const n = Number(process.argv[2] ?? 20);
+// `npm run fuzz -- 100 71` runs only seed 71 (of the first 100), for debugging.
+const only = process.argv[3] ? Number(process.argv[3]) : null;
 let fails = 0;
 let totalIncidents = 0;
 for (let seed = 1; seed <= n; seed++) {
+  if (only !== null && seed !== only) continue;
   const r = new Rng(seed * 977);
   const sim = new Simulation({ seed });
   const prompt = prompts[seed % prompts.length]!;
@@ -31,7 +34,7 @@ for (let seed = 1; seed <= n; seed++) {
       if (task.spec.kind !== "haul" || (task.status !== "open" && task.status !== "active")) continue;
       const k = `${sim.mission?.id}:${task.spec.id}`;
       const lp = lastProgress.get(k);
-      if (!lp || task.delivered > lp.delivered || task.note.startsWith("stalled")) lastProgress.set(k, { tick: sim.tick, delivered: task.delivered });
+      if (!lp || task.delivered > lp.delivered || task.note.startsWith("stalled") || task.note.startsWith("slowed") || task.note.startsWith("waiting:")) lastProgress.set(k, { tick: sim.tick, delivered: task.delivered });
       else if (sim.tick - lp.tick > 3600 && !silentStall) silentStall = `${task.spec.id} no delivery for 6 min at t=${sim.seconds.toFixed(0)}s, no explanation`;
     }
     if (t === switchAt) {
@@ -60,9 +63,19 @@ for (let seed = 1; seed <= n; seed++) {
       const id = m.id;
       setTimeoutTick.push([t + 50 * r.int(12, 60), id]);
     }
+    // FUZZ_NO_DUST=1 reproduces the scenarios of builds before dust existed.
+    if (!process.env.FUZZ_NO_DUST && r.chance(0.006)) {
+      const level = r.pick([0, 0.4, 0.8, 1]);
+      sim.enqueue({ type: "setDust", level });
+      events.push(`dust ${level}@${t}`);
+    }
     for (const [tt, id] of setTimeoutTick) if (tt === t) sim.enqueue({ type: "repairMachine", machineId: id });
     if (t === 9000) sim.enqueue({ type: "removePeople" });
     runHeadless(sim, 50, { operatorDelayTicks: 60 });
+    if (only !== null && process.env.FUZZ_TRACE && t % 1000 === 0) {
+      console.log(`t=${t} ` + sim.tasks.map((k) => `${k.spec.id}:${k.status}:${k.delivered}:${k.note}`).join(" | "));
+      console.log("   " + sim.machines.map((m) => `${m.id}:${m.state}@${m.cell.x},${m.cell.y}:${m.job?.type ?? "-"}/${(m.job as { phase?: string } | null)?.phase ?? ""}`).join(" "));
+    }
     done = sim.mission?.doneTick != null && (switchAt < 0 || sim.mission.id === "m2");
   }
   setTimeoutTick.length = 0;
@@ -71,6 +84,11 @@ for (let seed = 1; seed <= n; seed++) {
   if (!done || silentStall) fails++;
   if (silentStall) console.log(`   silent stall: ${silentStall}`);
   console.log(`seed ${seed} ${status} t=${sim.seconds.toFixed(0)}s delivered=${sim.metrics.tonnesDelivered} inc=${sim.metrics.incidents} dec=${sim.metrics.decisions} op=${sim.metrics.operatorCalls} ${events.join(" ")}`);
+  if (!done && only !== null) {
+    console.log("piles", sim.piles.map((p) => `${p.def.id}:${p.tonnes.toFixed(1)}`).join(" "), "dust", sim.dust, "inFlight", sim.tasks.map((t) => `${t.spec.id}:${t.inFlight}`).join(" "), "loads", sim.machines.map((m) => `${m.id}:${m.load?.tonnes ?? 0}`).join(" "));
+    console.log(sim.events.slice(-30).map((e) => `   ${e.tick} ${e.kind} ${e.text}`).join("\n"));
+    for (const m of sim.machines) console.log(`   held ${m.id}: ${[...sim.traffic.heldBy(m.id)].map((k) => `${k % 4096},${Math.floor(k / 4096)}`).join(" ")} path=${m.path.slice(m.pathIndex, m.pathIndex + 4).map((c) => `${c.x},${c.y}`).join(" ")}`);
+  }
   if (!done) {
     for (const t of sim.tasks) console.log(`   ${t.spec.id} ${t.status} ${t.delivered}/${(t.spec as any).tonnes ?? ""} ${t.note}`);
     for (const m of sim.machines) console.log(`   ${m.id} ${m.state} @${m.cell.x},${m.cell.y} job=${m.job?.type}/${(m.job as any)?.phase} | ${m.thought}`);

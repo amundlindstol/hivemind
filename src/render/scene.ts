@@ -20,6 +20,8 @@ export interface Layers {
   labels: boolean;
   /** "Machine's eye": the selected machine's own sensor view. */
   eye: boolean;
+  /** Draw the world as the fleet believes it: no ground truth for people or unseen debris. */
+  belief: boolean;
 }
 
 /** One box drawn over the machine's-eye inset, in inset pixels. */
@@ -81,7 +83,7 @@ export class SceneView {
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
   readonly controls: OrbitControls;
-  layers: Layers = { paths: true, sensors: false, freshness: false, tracks: true, reservations: false, labels: true, eye: false };
+  layers: Layers = { paths: true, sensors: false, freshness: false, tracks: true, reservations: false, labels: true, eye: false, belief: false };
   selected: string | null = null;
   follow = false;
   private zoomTarget: number | null = null;
@@ -107,6 +109,9 @@ export class SceneView {
   private readonly eyeCamera = new THREE.PerspectiveCamera(70, 1.6, 0.25, 60);
   private readonly eyeCells: THREE.InstancedMesh;
   private readonly eyeDummy = new THREE.Object3D();
+  /** Airborne dust: tinted fog plus drifting particles, both scaled by sim.dust. */
+  private readonly dustPoints: THREE.Points;
+  private dustShown = -1;
 
   constructor(
     private readonly container: HTMLElement,
@@ -130,6 +135,8 @@ export class SceneView {
 
     this.scene.background = new THREE.Color(0x1b2027);
     this.scene.fog = new THREE.Fog(0x1b2027, 60, 120);
+    this.dustPoints = makeDust();
+    this.scene.add(this.dustPoints);
 
     this.camera = new THREE.PerspectiveCamera(38, 1, 0.1, 400);
     this.camera.position.set(24, 30, 50);
@@ -343,8 +350,8 @@ export class SceneView {
     const sim = this.sim;
     this.time += dtSeconds;
     this.syncTerrain();
-    if (sim.tick !== this.lastShade && sim.tick % 5 === 0) {
-      this.terrain.shade(sim, this.layers.freshness);
+    if ((sim.tick !== this.lastShade && sim.tick % 5 === 0) || this.lastShade === -1) {
+      this.terrain.shade(sim, this.layers.freshness || this.layers.belief);
       this.lastShade = sim.tick;
     }
     for (const [id, mesh] of this.pileMeshes) {
@@ -356,6 +363,7 @@ export class SceneView {
     }
     this.updateMachines(alpha, dtSeconds);
     this.updatePeople(dtSeconds);
+    this.updateDust(dtSeconds);
     this.updateOverlays();
 
     if (this.zoomTarget !== null) {
@@ -382,6 +390,31 @@ export class SceneView {
   }
 
   /** The machine the eye view looks through, if the layer is on and one is selected. */
+  private updateDust(dt: number): void {
+    const d = this.sim.dust;
+    if (d !== this.dustShown) {
+      this.dustShown = d;
+      const fog = this.scene.fog as THREE.Fog;
+      const bg = this.scene.background as THREE.Color;
+      bg.setHex(CLEAR_SKY).lerp(new THREE.Color(DUST_COLOR), d * 0.55);
+      fog.color.copy(bg);
+      fog.near = 60 - 48 * d;
+      fog.far = 120 - 72 * d;
+      (this.dustPoints.material as THREE.PointsMaterial).opacity = 0.55 * d;
+      this.dustPoints.visible = d > 0;
+    }
+    if (!this.dustPoints.visible) return;
+    // Drift with the wind and wrap around the site.
+    const pos = this.dustPoints.geometry.getAttribute("position") as THREE.BufferAttribute;
+    const a = pos.array as Float32Array;
+    for (let i = 0; i < a.length; i += 3) {
+      a[i] = a[i]! + dt * (1.6 + (i % 7) * 0.15);
+      if (a[i]! > 49) a[i] = a[i]! - 50;
+      a[i + 1] = a[i + 1]! + Math.sin(this.time * 0.7 + i) * dt * 0.05;
+    }
+    pos.needsUpdate = true;
+  }
+
   private eyeMachine(): Machine | null {
     if (!this.layers.eye || !this.selected) return null;
     return this.sim.machine(this.selected) ?? null;
@@ -466,8 +499,14 @@ export class SceneView {
     for (const mv of this.machineViews.values()) hidden.push(mv.path, mv.sensor);
     const was = hidden.map((o) => o.visible);
     for (const o of hidden) o.visible = false;
+    // The camera sees the real world, even when the main view shows the fleet's belief.
+    const people = [...this.people.values()];
+    const peopleWas = people.map((g) => g.visible);
+    for (const g of people) g.visible = true;
     const fog = this.scene.fog;
-    this.scene.fog = null;
+    // The camera's own view: clear air, or dust that hides things past its reduced reach.
+    const reach = m.spec.sensorRange * this.sim.sensorFactor(m);
+    this.scene.fog = this.sim.dust > 0 ? new THREE.Fog(DUST_COLOR, reach * 0.35, reach * 1.05) : null;
     this.renderer.setScissorTest(true);
     this.renderer.setScissor(left, bottom, w, hgt);
     this.renderer.setViewport(left, bottom, w, hgt);
@@ -476,6 +515,7 @@ export class SceneView {
     this.renderer.setViewport(0, 0, canvasRect.width, canvasRect.height);
     this.scene.fog = fog;
     hidden.forEach((o, i) => (o.visible = was[i]!));
+    people.forEach((g, i) => (g.visible = peopleWas[i]!));
 
     this.onEyeBoxes?.(this.eyeBoxes(m, w, hgt));
   }
@@ -534,10 +574,10 @@ export class SceneView {
 
   private syncTerrain(): void {
     const sim = this.sim;
-    const sig = `${sim.placedDebris.size}:${sim.clearTargets.filter((t) => t.cleared).length}:${sim.piles.map((p) => (p.tonnes > 0.01 ? 1 : 0)).join("")}:${sim.world.version}`;
+    const sig = `${this.layers.belief ? `b${sim.world.debrisCells.size}` : "t"}:${sim.placedDebris.size}:${sim.clearTargets.filter((t) => t.cleared).length}:${sim.piles.map((p) => (p.tonnes > 0.01 ? 1 : 0)).join("")}:${sim.world.version}`;
     if (sig === this.terrainSignature) return;
     this.terrainSignature = sig;
-    this.terrain.rebuild(sim);
+    this.terrain.rebuild(sim, this.layers.belief);
     this.lastShade = -1;
     this.dynamicTerrain.clear();
     let i = 0;
@@ -588,6 +628,9 @@ export class SceneView {
 
       // Sensor footprint.
       v.sensor.visible = this.layers.sensors || this.selected === m.id;
+      // Dust shortens what the sensor can see; the footprint shrinks with it.
+      const reach = sim.sensorFactor(m);
+      v.sensor.scale.set(reach, 1, reach);
       v.sensor.position.set(x, (m.spec.flies ? 0 : ground) + 0.06, y);
       v.sensor.rotation.y = -h;
 
@@ -634,6 +677,7 @@ export class SceneView {
       g.position.z += (tz - g.position.z) * Math.min(1, dt * 12);
       g.position.y = elevation(g.position.x, g.position.z) + (p.pause > 0 ? 0 : Math.abs(Math.sin(this.time * 9)) * 0.02);
       g.rotation.y = -p.heading;
+      g.visible = !this.layers.belief;
     }
   }
 
@@ -681,7 +725,7 @@ export class SceneView {
       }
     }
 
-    if (this.layers.tracks) {
+    if (this.layers.tracks || this.layers.belief) {
       // What the fleet believes: debris cells and object tracks.
       for (const k of sim.world.debrisCells.keys()) {
         const x = k % 4096;
@@ -777,4 +821,25 @@ export class SceneView {
     this.controls.target.set(24, 0, 15);
     this.controls.update();
   }
+}
+
+const CLEAR_SKY = 0x1b2027;
+const DUST_COLOR = 0x9a8562;
+
+function makeDust(): THREE.Points {
+  const n = 1400;
+  const a = new Float32Array(n * 3);
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < n; i++) {
+    a[i * 3] = rnd() * 50 - 1;
+    a[i * 3 + 1] = rnd() * 3.5 - 0.4;
+    a[i * 3 + 2] = rnd() * 34 - 1;
+  }
+  const geo = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(a, 3));
+  const mat = new THREE.PointsMaterial({ color: 0xc8b48c, size: 0.18, transparent: true, opacity: 0, depthWrite: false });
+  const pts = new THREE.Points(geo, mat);
+  pts.frustumCulled = false;
+  pts.visible = false;
+  return pts;
 }

@@ -101,6 +101,8 @@ export interface Machine {
   /** Safety layer output: 0 = stop, 1 = full speed. */
   safetyFactor: number;
   estopTicks: number;
+  /** Distance to the nearest return from the 360° proximity sensor (Infinity = nothing). */
+  proximity: number;
   clearTicks: number;
   waitTicks: number;
   idleTicks: number;
@@ -234,7 +236,9 @@ export type Command =
   | { type: "removePeople" }
   | { type: "placeDebris"; cell: Cell }
   | { type: "breakMachine"; machineId: string }
-  | { type: "repairMachine"; machineId: string };
+  | { type: "repairMachine"; machineId: string }
+  /** Airborne dust, 0 (clear) to 1 (heavy): shortens sensor range; the fleet slows to match. */
+  | { type: "setDust"; level: number };
 
 export interface TimedCommand {
   tick: number;

@@ -126,6 +126,12 @@ export class App {
     ) as HTMLButtonElement,
     forecast: h("div.forecast"),
     challengeBar: h("div.challenge-bar", { style: { display: "none" } }),
+    beliefNote: h(
+      "div.belief-note",
+      { style: { display: "none" } },
+      h("b", "Fleet's belief. "),
+      "No ground truth: only people and debris a sensor has reported (rings and red boxes), and the map dims where nobody has looked for a while. Press B for the real world.",
+    ),
     plannerNote: h("div.small.muted"),
     trace: h("div"),
     tasks: h("div"),
@@ -133,6 +139,7 @@ export class App {
     fleet: h("div"),
     view: h("div.view"),
     toolBtns: h("div.tools"),
+    dustBtn: h("button.dust-btn", { title: "Weather: airborne dust shortens every sensor's reach (key w)" }, "🌫 Clear"),
     toolHint: h("div.tool-hint"),
     layers: h("div.layers"),
     hud: h("div.hud"),
@@ -275,8 +282,10 @@ export class App {
       }
       el.toolBtns.append(b);
     }
+    el.dustBtn.addEventListener("click", () => this.cycleDust());
     el.toolBtns.append(
       h("button", { title: "Everyone leaves the site", on: { click: () => this.sim.enqueue({ type: "removePeople" }) } }, "Clear people"),
+      el.dustBtn,
     );
     const layerDefs: Array<[keyof SceneView["layers"], string]> = [
       ["paths", "paths"],
@@ -286,6 +295,7 @@ export class App {
       ["reservations", "reservations"],
       ["labels", "labels"],
       ["eye", "👁 machine's eye"],
+      ["belief", "🧠 fleet's belief"],
     ];
     for (const [k, label] of layerDefs) {
       const b = h("button", { on: { click: () => this.toggleLayer(k) } }, label);
@@ -319,7 +329,7 @@ export class App {
       ),
       el.eyeFoot,
     );
-    el.view.append(h("div.toolbar", el.toolBtns, el.toolHint, el.caption, el.challengeBar), el.layers, el.eye, el.hud, legend, el.operator, el.toast);
+    el.view.append(h("div.toolbar", el.toolBtns, el.toolHint, el.caption, el.challengeBar, el.beliefNote), el.layers, el.eye, el.hud, legend, el.operator, el.toast);
 
     const tabs: Array<[Tab, string]> = [
       ["events", "Event log"],
@@ -769,6 +779,8 @@ export class App {
       else if (e.key === "s") this.toggleLayer("sensors");
       else if (e.key === "f") this.toggleLayer("freshness");
       else if (e.key === "e") this.toggleLayer("eye");
+      else if (e.key === "b") this.toggleLayer("belief");
+      else if (e.key === "w") this.cycleDust();
       else if (e.key === "n") this.skip(60);
     });
   }
@@ -1287,8 +1299,26 @@ export class App {
     this.refreshLive();
   }
 
+  /** Weather: clear -> dusty -> heavy dust -> clear. A command, so it replays like anything else. */
+  private cycleDust(): void {
+    if (this.replay) return this.toast("Reset to leave replay mode first.");
+    if (this.challenge) return this.toast("The weather is fixed during the challenge.");
+    const levels = [0, 0.4, 0.8];
+    const i = levels.findIndex((l) => Math.abs(l - this.sim.dust) < 0.01);
+    this.sim.enqueue({ type: "setDust", level: levels[(i + 1) % levels.length]! });
+  }
+
+  private refreshDust(): void {
+    const d = this.sim.dust;
+    const label = d <= 0 ? "🌫 Clear" : d < 0.6 ? "🌫 Dusty" : "🌫 Heavy dust";
+    const b = this.el.dustBtn;
+    if (b.textContent !== label) b.textContent = label;
+    b.classList.toggle("on", d > 0);
+  }
+
   private refreshLive(): void {
     this.refreshTimeline();
+    this.refreshDust();
     this.refreshChallenge();
     if (this.fc && (this.sim.tick !== this.fc.tick || this.sim.queued().length !== this.fc.queued)) {
       this.closeForecast("The site moved on, so the forecast was closed.", false);
@@ -1328,6 +1358,7 @@ export class App {
     for (const b of el.plannerSeg.querySelectorAll<HTMLButtonElement>("button")) b.classList.toggle("on", b.dataset.mode === this.host.plannerMode);
     for (const b of el.engineSeg.querySelectorAll<HTMLButtonElement>("button")) b.classList.toggle("on", b.dataset.engine === this.host.engine);
     for (const b of el.layers.querySelectorAll<HTMLButtonElement>("button")) b.classList.toggle("on", this.view.layers[b.dataset.layer as keyof SceneView["layers"]]);
+    el.beliefNote.style.display = this.view.layers.belief ? "" : "none";
   }
 
   private refreshHealth(): void {

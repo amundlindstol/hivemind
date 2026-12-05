@@ -119,6 +119,8 @@ export class Simulation {
   readonly events: SimEvent[] = [];
   readonly metrics: Metrics = { tonnesDelivered: 0, incidents: 0, estops: 0, decisions: 0, operatorCalls: 0, replans: 0, missionTicks: 0 };
   readonly recorded: TimedCommand[] = [];
+  /** Airborne dust, 0..1 (see setDust). */
+  dust = 0;
   private readonly routeStallCache = new Map<string, string | null>();
   /** User-placed debris: cell key -> original terrain (truth only, until perceived). */
   readonly placedDebris = new Map<number, Terrain>();
@@ -201,6 +203,7 @@ export class Simulation {
     this.updateTasks();
     if (this.tick % 10 === 0) this.auction();
     for (const m of this.machines) this.updateMachine(m);
+    this.pruneReservations();
     if (this.missionActive()) {
       this.metrics.missionTicks++;
       for (const m of this.machines) m.stats.stateTicks[m.state] = (m.stats.stateTicks[m.state] ?? 0) + 1;
@@ -232,6 +235,9 @@ export class Simulation {
         break;
       case "breakMachine":
         this.breakMachine(c.machineId);
+        break;
+      case "setDust":
+        this.setDust(c.level);
         break;
       case "repairMachine": {
         const m = this.machine(c.machineId);
@@ -360,7 +366,25 @@ export class Simulation {
     return this.tasks.find((t) => t.spec.id === id);
   }
 
+  /**
+   * Tonnes committed to trucks on each haul task, recounted from the trucks' own jobs:
+   * the planned load until loaded, then what the truck actually carries. Incremental
+   * bookkeeping leaked when a trip was aborted while tipping (the job timer then counts
+   * ticks, not tonnes), which left a task waiting forever for tonnes nobody carried.
+   */
+  private recountInFlight(): void {
+    for (const t of this.tasks) t.inFlight = 0;
+    for (const m of this.machines) {
+      if (m.job?.type !== "haul") continue;
+      const t = this.task(m.job.taskId);
+      if (!t) continue;
+      const tipping = m.job.phase === "to_dump" || m.job.phase === "dumping";
+      t.inFlight += tipping ? (m.load?.tonnes ?? 0) : m.job.timer;
+    }
+  }
+
   private updateTasks(): void {
+    this.recountInFlight();
     if (!this.mission) return;
     const terminal = (s: TaskRuntime["status"]) => s === "done" || s === "failed" || s === "cancelled";
     for (const t of this.tasks) {
@@ -437,6 +461,14 @@ export class Simulation {
     } else if (t.note.startsWith(STALL)) {
       t.note = "";
       this.log("task", `Task ${t.spec.id} can continue.`);
+    }
+    // Not stuck, but slow: say why, so a quiet task is never a mystery.
+    const SLOW = "slowed: ";
+    if (!t.note || t.note.startsWith(SLOW)) {
+      const truck = this.machines.find((m) => m.kind === "truck");
+      const f = truck ? this.sightSpeedFactor(truck) : 1;
+      const note = t.status === "active" && f < 1 ? `${SLOW}dust, machines at ${Math.round(f * 100)}% speed to stop within sight` : "";
+      if (t.note !== note) t.note = note;
     }
   }
 
@@ -557,6 +589,7 @@ export class Simulation {
     }
 
     // 3) Haul trips -> trucks.
+    this.recountInFlight();
     const haulTasks = open.filter((t) => t.spec.kind === "haul");
     const trucks = this.machines.filter((m) => m.kind === "truck" && this.isAvailable(m));
     for (const tr of trucks) if (tr.load) this.disposeLeftover(tr);
@@ -580,6 +613,7 @@ export class Simulation {
         bids.push({ truck, task, bid: travel + queue * 12 - spec.priority * 6 });
       }
     }
+    if (this.tick % 50 === 0) this.unblockPiles(haulTasks, bidders, bids);
     bids.sort((a, b) => a.bid - b.bid || a.truck.id.localeCompare(b.truck.id));
     const awarded = new Set<string>();
     for (const b of bids) {
@@ -659,6 +693,39 @@ export class Simulation {
   }
 
   /** Leftover load from an aborted trip: tip it at a dump that accepts it before doing anything else. */
+  /**
+   * Trucks only notice debris when they drive into it. If known debris cuts every
+   * route from the idle trucks to a pile (say, rockfalls around the depot), nobody
+   * drives, nobody asks, and the haul waits silently. Spot it here and request clearing.
+   */
+  private unblockPiles(haulTasks: TaskRuntime[], bidders: Machine[], bids: Array<{ task: TaskRuntime }>): void {
+    const WAIT = "waiting: ";
+    for (const task of haulTasks) {
+      const spec = task.spec as Extract<TaskSpec, { kind: "haul" }>;
+      const pile = this.pile(spec.from)!;
+      const working = this.machines.some((m) => jobTaskId(m.job) === spec.id);
+      const stuck = bidders.length > 0 && !working && pile.tonnes > 0.01 && spec.tonnes - task.delivered - task.inFlight > 0.5 && !bids.some((b) => b.task === task);
+      if (!stuck) {
+        if (task.note.startsWith(WAIT)) task.note = "";
+        continue;
+      }
+      const truck = [...bidders].sort((a, b) => a.id.localeCompare(b.id))[0]!;
+      // The route there would be if debris weren't in the way: which debris is on it?
+      const p = findPath(this.world.known, truck.cell, pile.def.truckSpot, {
+        isBlocked: (x, y) => !this.world.known.passable(x, y) || (this.noGo.has(cellKey(x, y)) && !(x === pile.def.truckSpot.x && y === pile.def.truckSpot.y)),
+      });
+      const hit = p?.cells.find((c) => this.world.debrisCells.has(cellKey(c.x, c.y)));
+      if (!hit) continue;
+      const cluster = this.debrisCluster(hit);
+      const note = `${WAIT}debris at (${hit.x},${hit.y}) cuts every route from the trucks to ${pile.def.name}; clearing requested`;
+      if (task.note !== note && !task.note.startsWith("stalled")) {
+        task.note = note;
+        this.log("task", `No route from the trucks to ${pile.def.name}: debris at (${hit.x},${hit.y}) is in the way. Requesting clearing.`);
+      }
+      if (!this.clearingPlannedFor(cluster)) this.requestClearing(truck, cluster);
+    }
+  }
+
   private disposeLeftover(tr: Machine): void {
     const load = tr.load!;
     const dump = this.dumps.find((d) => d.def.accepts.includes(load.material)) ?? this.dumps[0]!;
@@ -1310,7 +1377,10 @@ export class Simulation {
             corridor.occupants.size > 0 &&
             [...corridor.occupants].every((id) => {
               const o = this.machine(id);
-              return !o || o.broken || o.hold !== null || o.path.length === 0;
+              if (!o || o.broken || o.hold !== null || o.path.length === 0) return true;
+              // Or it's trying to come out through the cell I'm standing on: a head-on at the mouth.
+              const nxt = o.path[o.pathIndex + 1];
+              return o.waitTicks > 40 && !!nxt && this.traffic.ownerOf(nxt.x, nxt.y) === m.id;
             });
           if (stuck && m.waitTicks > 120 && !m.hold && this.corridorMouths.has(cellKey(m.cell.x, m.cell.y))) {
             const keep = new Set<number>([...this.corridorMouths]);
@@ -1364,7 +1434,7 @@ export class Simulation {
     const top = (loaded ? m.spec.speedLoaded : m.spec.speed) / CELL_METERS;
     const turnFactor = Math.abs(diff) > 1.2 ? 0.15 : Math.abs(diff) > 0.5 ? 0.5 : 1;
     const slow = (this.slowUntil.get(m.id) ?? 0) > this.tick ? 0.35 : 1;
-    const target_v = top * terrainFactor * m.safetyFactor * turnFactor * slow;
+    const target_v = top * terrainFactor * m.safetyFactor * turnFactor * slow * this.sightSpeedFactor(m);
     const accel = 0.35 * DT;
     m.speed = m.speed < target_v ? Math.min(target_v, m.speed + accel) : Math.max(target_v, m.speed - accel * 3);
     const step = Math.max(m.speed * DT, 0.004);
@@ -1551,12 +1621,19 @@ export class Simulation {
       if (d < SAFETY.closeStop * k || (d < SAFETY.stopDistance * k && ang < SAFETY.frontArc * k)) stop = true;
     }
     const wasStopped = m.estopTicks > 0;
+    // The proximity ring sees all round, blind spots included; it can't tell what it is, so anything close counts.
+    const close = m.proximity < SAFETY.closeStop * (wasStopped ? 1.3 : 1);
+    if (close && !stop) {
+      stop = true;
+      nearest = Math.min(nearest, m.proximity);
+    }
     if (stop) {
       if (!wasStopped) {
         m.stats.estops++;
         this.metrics.estops++;
-        this.log("safety", `${m.id} EMERGENCY STOP: person detected ${(nearest * CELL_METERS).toFixed(0)} m away.`, m.id);
-        m.thought = `Person ${(nearest * CELL_METERS).toFixed(0)} m away: stopped.`;
+        const what = close && !nearestTrack ? "proximity sensor return" : "person detected";
+        this.log("safety", `${m.id} EMERGENCY STOP: ${what} ${(nearest * CELL_METERS).toFixed(0)} m away.`, m.id);
+        m.thought = close && !nearestTrack ? `Something ${(nearest * CELL_METERS).toFixed(0)} m away on the proximity sensor: stopped.` : `Person ${(nearest * CELL_METERS).toFixed(0)} m away: stopped.`;
       }
       m.estopTicks++;
       m.clearTicks = 0;
@@ -2037,6 +2114,27 @@ export class Simulation {
     for (const o of this.machines) o.mapVersion = -1;
   }
 
+  /**
+   * Drop reservations a machine no longer needs. A machine holds the cell it stands on, the next cell
+   * of its path (or its yield target) and any cell its body still overlaps. A reservation can be left
+   * behind when a path is replaced after the next cell was reserved; left alone it blocks the ramp forever.
+   */
+  private pruneReservations(): void {
+    for (const m of this.machines) {
+      if (m.spec.flies || m.broken) continue;
+      const next = m.path[m.pathIndex + 1];
+      for (const k of this.traffic.heldBy(m.id)) {
+        const x = k % 4096;
+        const y = Math.floor(k / 4096);
+        if (x === m.cell.x && y === m.cell.y) continue;
+        if (next && next.x === x && next.y === y) continue;
+        if (m.yieldTarget && m.yieldTarget.x === x && m.yieldTarget.y === y) continue;
+        if (Math.abs(m.pos.x - (x + 0.5)) < 1 && Math.abs(m.pos.y - (y + 0.5)) < 1) continue;
+        this.traffic.release(m.id, { x, y });
+      }
+    }
+  }
+
   private nearestHeldCell(m: Machine): Cell {
     let best = m.cell;
     let bestD = Infinity;
@@ -2051,15 +2149,52 @@ export class Simulation {
     return best;
   }
 
+  // -------------------------------------------------------------------- dust
+
+  private setDust(level: number): void {
+    const d = Math.max(0, Math.min(1, Math.round(level * 100) / 100));
+    if (d === this.dust) return;
+    this.dust = d;
+    const truck = this.machines.find((m) => m.kind === "truck");
+    if (d === 0) this.log("info", "The dust settled. Sensors are back to full range and the fleet to full speed.");
+    else if (truck) {
+      const reach = truck.spec.sensorRange * this.sensorFactor(truck) * CELL_METERS;
+      this.log(
+        "warning",
+        `Dust ${Math.round(d * 100)}%: truck sensors now reach ${reach.toFixed(0)} m of ${truck.spec.sensorRange * CELL_METERS} m. ` +
+          `The fleet slows to ${Math.round(this.sightSpeedFactor(truck) * 100)}% so it can always stop within what it can see.`,
+      );
+    }
+  }
+
+  /** How far a machine's sensors reach in the dust, as a fraction of their clear-air range. The drone flies above most of it. */
+  sensorFactor(m: Machine): number {
+    return 1 - (m.spec.flies ? 0.3 : 0.6) * this.dust;
+  }
+
+  /**
+   * Sight-distance speed rule: speed scales with how far a machine can see beyond its
+   * stop zone, so a person who steps out of the dust is always inside braking range.
+   */
+  sightSpeedFactor(m: Machine): number {
+    if (this.dust === 0 || m.spec.flies) return 1;
+    const range = m.spec.sensorRange;
+    const reach = range * this.sensorFactor(m);
+    return Math.max(0.25, Math.min(1, (reach - SAFETY.stopDistance) / (range - SAFETY.stopDistance)));
+  }
+
   // -------------------------------------------------------------- perception
 
   private updatePerception(): void {
     this.machines.forEach((m, i) => {
       if (m.broken) return;
       if ((this.tick + i) % 2 !== 0) return;
-      this.world.scan(m, this.truth, this.people, this.tick, this.rng);
+      this.world.scan(m, this.truth, this.people, this.tick, this.rng, this.sensorFactor(m), this.dust);
     });
     this.world.expire(this.tick);
+    for (const m of this.machines) {
+      m.proximity = m.broken || m.spec.flies ? Infinity : this.world.proximity(m, this.people, this.rng);
+    }
     for (const m of this.machines) this.checkUnknownObjects(m);
   }
 
