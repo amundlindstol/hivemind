@@ -76,6 +76,7 @@ export function reportFacts(sim: Simulation): { facts: string[]; index: Record<s
   }
   add("incidents", `Safety incidents (a moving machine too close to a person or a manual vehicle): ${m.incidents}.`);
   add("estops", `Emergency stops by the safety layer: ${m.estops}.`);
+  add("nearmisses", `Near misses (a moving machine within 7 m of a person, ground truth): ${m.nearMisses}.`);
   const p = productivity(sim);
   if (p && p.bottleneck !== "gathering") {
     add("tph", `Throughput while missions ran: ${p.tonnesPerHour.toFixed(0)} t per hour over ${clock(p.missionTicks)} of mission time.`);
@@ -134,7 +135,10 @@ export function templateReport(sim: Simulation): ShiftReport {
   sim.tasks.forEach((_, i) => prod.push({ text: facts[f(`task${i}`)!]!, cites: cite(`task${i}`) }));
   sections.push({ title: "Production", sentences: prod });
 
-  const safety: ReportSentence[] = [{ text: `${m.estops} emergency stops by the safety layer.`, cites: cite("estops") }];
+  const safety: ReportSentence[] = [
+    { text: `${m.estops} emergency stops by the safety layer.`, cites: cite("estops") },
+    { text: m.nearMisses ? `${m.nearMisses} near miss${m.nearMisses > 1 ? "es" : ""} with people; each is in the black box.` : "No near misses with people.", cites: cite("nearmisses") },
+  ];
   for (const id of ["incident", "person", "debris", "blast", "blastoff"]) if (f(id) !== undefined && count(id) > 0) safety.push({ text: facts[f(id)!]!, cites: cite(id) });
   sections.push({ title: "Safety", sentences: safety });
 

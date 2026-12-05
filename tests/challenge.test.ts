@@ -26,7 +26,7 @@ describe("challenge", () => {
   });
 
   it("scores delay, disruption and incidents", () => {
-    const m = { tonnesDelivered: 240, incidents: 0, estops: 3, decisions: 2, operatorCalls: 1, replans: 0, missionTicks: 0 };
+    const m = { tonnesDelivered: 240, incidents: 0, estops: 3, decisions: 2, operatorCalls: 1, replans: 0, missionTicks: 0, nearMisses: 0 };
     const s = scoreChallenge(m, 4000, 0, 300);
     expect(s.delaySeconds).toBe(100);
     expect(s.score).toBe(100 + 30 + 10 + 20);

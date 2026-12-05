@@ -96,6 +96,9 @@ confirms the replay reproduced the original state exactly.
   by how much; the eye view fogs out.
 - **📡 Radio loss** on a moving truck: it stops in the cell it holds, its trip goes
   back to the auction, and 30 s later it rejoins.
+- **🛑 Black box** after dropping a worker: open the e-stop, show what the truck
+  saw and its speed limit, then "Replay the 15 s before" to watch it through the
+  truck's eye.
 - **Site picker → Open-cut mine**: the same fleet and code on a different site
   with two one-lane ramps. Run the first preset: loads for the crusher leave by the
   east ramp, spoil loads by the west one, and each ramp's lights show its direction.

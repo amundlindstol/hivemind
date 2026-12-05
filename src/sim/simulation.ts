@@ -50,6 +50,8 @@ import {
   type EventKind,
   type Job,
   type Machine,
+  type BlackBoxEntry,
+  type BlackBoxKind,
   type Metrics,
   type Mission,
   type Person,
@@ -129,7 +131,10 @@ export class Simulation {
   readonly journal: SimEvent[] = [];
   /** Tick of the oldest event the journal still holds (0 if nothing was dropped). */
   journalFrom = 0;
-  readonly metrics: Metrics = { tonnesDelivered: 0, incidents: 0, estops: 0, decisions: 0, operatorCalls: 0, replans: 0, missionTicks: 0 };
+  readonly metrics: Metrics = { tonnesDelivered: 0, incidents: 0, estops: 0, decisions: 0, operatorCalls: 0, replans: 0, missionTicks: 0, nearMisses: 0 };
+  /** Flight recorder: a snapshot at every e-stop, incident and near miss (newest last, capped). */
+  readonly blackbox: BlackBoxEntry[] = [];
+  private blackboxSerial = 0;
   readonly recorded: TimedCommand[] = [];
   /** Airborne dust, 0..1 (see setDust). */
   dust = 0;
@@ -1875,6 +1880,7 @@ export class Simulation {
         this.metrics.estops++;
         const what = manned ? `${manned.id} (${manned.manual!.by === "driver" ? "manned" : "remote-driven"})` : close && !nearestTrack ? "proximity sensor return" : "person detected";
         this.log("safety", `${m.id} EMERGENCY STOP: ${what} ${(nearest * CELL_METERS).toFixed(0)} m away.`, m.id);
+        this.record(m, "estop", `Emergency stop: ${what} ${(nearest * CELL_METERS).toFixed(0)} m away.`, manned?.id ?? null);
         m.thought = manned
           ? `${manned.id} is ${manned.manual!.by === "driver" ? "driven by a person" : "driven by the operator"}, ${(nearest * CELL_METERS).toFixed(0)} m away: stopped until it's clear.`
           : close && !nearestTrack ? `Something ${(nearest * CELL_METERS).toFixed(0)} m away on the proximity sensor: stopped.` : `Person ${(nearest * CELL_METERS).toFixed(0)} m away: stopped.`;
@@ -3063,6 +3069,41 @@ export class Simulation {
     for (const m of this.machines) this.checkUnknownObjects(m);
   }
 
+  /** Flight recorder: what `m` knew and did at this moment. */
+  private record(m: Machine, kind: BlackBoxKind, text: string, other: string | null): void {
+    const range = m.spec.sensorRange;
+    const near = (p: Vec2) => Math.hypot(p.x - m.pos.x, p.y - m.pos.y);
+    const tracks = this.world.tracks.filter((t) => near(t.pos) <= range).sort((a, b) => near(a.pos) - near(b.pos));
+    const otherPos = other ? (this.people.find((p) => p.id === other)?.pos ?? this.machine(other)?.pos ?? null) : null;
+    const last = [...this.decisionLog].reverse().find((d) => d.request.machineId === m.id && !d.escalated);
+    this.blackbox.push({
+      id: ++this.blackboxSerial,
+      tick: this.tick,
+      kind,
+      machineId: m.id,
+      other,
+      text,
+      trueDistanceM: otherPos ? Math.round(near(otherPos) * CELL_METERS * 10) / 10 : null,
+      machine: {
+        state: m.state,
+        speedKmh: Math.round(Math.abs(m.speed) * CELL_METERS * 3.6),
+        headingDeg: Math.round(((m.heading * 180) / Math.PI + 360) % 360),
+        safetyFactor: Math.round(m.safetyFactor * 100) / 100,
+        thought: m.thought,
+        job: m.job ? `${m.job.type}${"phase" in m.job ? ` (${m.job.phase})` : ""}` : "none",
+        radio: !m.commsLost,
+        manual: m.manual ? m.manual.by : null,
+      },
+      perceived: tracks.slice(0, 8).map((t) => ({ cls: t.cls, distanceM: Math.round(near(t.pos) * CELL_METERS), confidence: Math.round(t.confidence * 100) / 100, seenBy: [...t.seenBy] })),
+      unseen: this.people
+        .filter((p) => near(p.pos) <= range && !this.world.tracks.some((t) => Math.hypot(t.pos.x - p.pos.x, t.pos.y - p.pos.y) < 1.5))
+        .map((p) => ({ id: p.id, distanceM: Math.round(near(p.pos) * CELL_METERS) })),
+      dust: this.dust,
+      lastDecision: last ? `${last.request.kind}: ${last.result.choice} (${last.result.provider}, ${Math.round(last.result.confidence * 100)}%) at ${(last.request.tick / 10).toFixed(0)} s` : null,
+    });
+    if (this.blackbox.length > 300) this.blackbox.shift();
+  }
+
   /** Ground truth check: did a moving machine get too close to a person? */
   private checkIncidents(): void {
     for (const a of this.machines) {
@@ -3080,18 +3121,32 @@ export class Simulation {
         this.incidentCooldown.set(key, this.tick + 100);
         this.metrics.incidents++;
         this.log("safety", `SAFETY INCIDENT: ${a.id} came within ${(d * CELL_METERS).toFixed(1)} m of ${b.id} while moving.`, a.id);
+        this.record(a, "incident", `Came within ${(d * CELL_METERS).toFixed(1)} m of ${b.id} while moving.`, b.id);
       }
     }
     for (const p of this.people) {
       for (const m of this.machines) {
         if (m.spec.flies || m.speed < 0.05) continue;
         const d = Math.hypot(p.pos.x - m.pos.x, p.pos.y - m.pos.y);
-        if (d > 0.7) continue;
+        if (d > 0.7) {
+          // A near miss: passing a person within 7 m at speed, even if nothing touched.
+          if (d < 1.4 && m.speed > 0.3 && !m.manual) {
+            const nk = `near:${p.id}:${m.id}`;
+            if ((this.incidentCooldown.get(nk) ?? -1) <= this.tick) {
+              this.incidentCooldown.set(nk, this.tick + 300);
+              this.metrics.nearMisses++;
+              this.log("safety", `Near miss: ${m.id} passed ${p.id} at ${(d * CELL_METERS).toFixed(1)} m, doing ${(m.speed * CELL_METERS * 3.6).toFixed(0)} km/h.`, m.id);
+              this.record(m, "near_miss", `Passed ${p.id} at ${(d * CELL_METERS).toFixed(1)} m, doing ${(m.speed * CELL_METERS * 3.6).toFixed(0)} km/h.`, p.id);
+            }
+          }
+          continue;
+        }
         const key = `${p.id}:${m.id}`;
         if ((this.incidentCooldown.get(key) ?? -1) > this.tick) continue;
         this.incidentCooldown.set(key, this.tick + 100);
         this.metrics.incidents++;
         this.log("safety", `SAFETY INCIDENT: ${m.id} came within ${(d * CELL_METERS).toFixed(1)} m of ${p.id} while moving.`, m.id);
+        this.record(m, "incident", `Came within ${(d * CELL_METERS).toFixed(1)} m of ${p.id} while moving.`, p.id);
       }
     }
   }

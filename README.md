@@ -88,6 +88,14 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
   stops in the one cell it already holds (it can't get new reservations), its job goes
   back to the auction, its scans stop reaching the shared map, and others route around
   it. The link comes back on its own and it rejoins the work.
+- **🛑 Black box** (tab): a flight recorder for safety. Every emergency stop,
+  incident and near miss (a moving machine within 7 m of a person, by ground truth)
+  saves what that machine knew and did: speed, state, job, reasoning, radio, dust,
+  what its sensors had nearby, which people within range were on no sensor, and its
+  last decision. "Replay the 15 s before" rewinds the run and follows the machine
+  through its eye to 5 s after; "Share clip" copies a link that replays the run and
+  opens the clip. Entries are part of the deterministic state, so a clip rebuilt
+  from the command log is the same entry.
 - **Two sites, one codebase:** the header's site picker switches between the
   quarry (one ramp) and an open-cut mine (a wide pit with two one-lane ramps, the
   crusher east, the spoil dump west, a rockfall on the main road between the ramps).

@@ -31,13 +31,13 @@ import { CURVE_STEP, type ForecastResult, type PlanVariant, planVariants, rebuil
 import { CELL_METERS, type Cell } from "../sim/grid";
 import { productivity, TIME_GROUPS } from "../sim/productivity";
 import { describeTask, HYD_FAIL, HYD_PULL, HYD_WATCH, jobTaskId, Simulation } from "../sim/simulation";
-import { DT, type DecisionKind, type DecisionRequest, type EventKind, type Machine, type SimEvent, type TimedCommand } from "../sim/types";
+import { DT, type DecisionKind, type DecisionRequest, type EventKind, type Machine, type SimEvent, type TimedCommand, type BlackBoxEntry, type BlackBoxKind } from "../sim/types";
 import { clear, fmtTime, h, renderIf } from "./dom";
 import { runForecasts } from "./forecastPool";
 import { Timeline } from "./timeline";
 
 type Tool = "select" | "person" | "debris" | "break" | "radio" | "blast";
-type Tab = "events" | "decisions" | "productivity" | "about";
+type Tab = "events" | "blackbox" | "decisions" | "productivity" | "about";
 
 /** Event log filters: which event kinds each one shows (null = everything). */
 const EVENT_FILTERS = {
@@ -438,6 +438,7 @@ export class App {
 
     const tabs: Array<[Tab, string]> = [
       ["events", "Event log"],
+      ["blackbox", "🛑 Black box"],
       ["decisions", "Decisions & engines"],
       ["productivity", "Productivity"],
       ["about", "How it works"],
@@ -1100,6 +1101,12 @@ export class App {
       if (!rec) return;
       this.startReplay(rec);
       this.toast(`Replaying a shared run${rec.note ? `: “${rec.note.slice(0, 80)}”` : ""}. Reset to take control.`);
+      const clip = /[#&]clip=(\d+)/.exec(location.hash);
+      if (clip) {
+        // A black-box clip: play the replay up to the entry (fast), then show it.
+        const id = Number(clip[1]);
+        this.pendingClip = id;
+      }
     } catch (e) {
       this.toast(e instanceof Error ? e.message : "Could not open that link.");
     }
@@ -1136,6 +1143,15 @@ export class App {
    * commands, the AI host. Returns false when a replay has reached its end.
    */
   private tickOnce(): boolean {
+    if (this.clip && this.sim.tick >= this.clip.until) {
+      const c = this.clip;
+      this.clip = null;
+      this.paused = true;
+      this.el.caption.style.display = "none";
+      this.refreshControls();
+      this.toast(`End of the clip (${fmtTime(c.entry.tick)} + 5 s). Play to carry on from here, or pick another entry.`);
+      return false;
+    }
     this.director.update(this.sim.seconds, this.directorApi());
     if (this.replay) {
       const { rec } = this.replay;
@@ -1362,13 +1378,119 @@ export class App {
     this.el.view.append(card);
   }
 
+  // ------------------------------------------------------------- black box
+
+  private clip: { until: number; entry: BlackBoxEntry } | null = null;
+  /** Black-box entry id to show once a shared replay has reached it. */
+  private pendingClip: number | null = null;
+  private bbOpen: number | null = null;
+
+  private renderBlackBox(): Node[] {
+    const entries = [...this.sim.blackbox].reverse();
+    const intro = h(
+      "p.small.muted",
+      "A flight recorder for safety events. At every emergency stop, incident and near miss (a moving machine within 7 m of a person) the simulation saves what that machine knew and did: speed, state, what its sensors had near it, who it had not seen, and its last decision. Replay a clip to watch the 15 s before it through the machine's eye.",
+    );
+    if (!entries.length) return [intro, h("div.small.muted", "Nothing recorded yet. Drop a worker in front of a moving machine to see one.")];
+    const kindLabel: Record<BlackBoxKind, string> = { estop: "E-stop", incident: "INCIDENT", near_miss: "Near miss" };
+    return [
+      intro,
+      ...entries.map((e) => {
+        const open = this.bbOpen === e.id;
+        const head = h(
+          "div.bb-head",
+          { on: { click: () => ((this.bbOpen = open ? null : e.id), this.refreshTab()) } },
+          h("span.mono.muted", fmtTime(e.tick)),
+          h(`span.bb-kind.${e.kind}`, kindLabel[e.kind]),
+          h("b", e.machineId),
+          h("span", e.text),
+          h("span.muted.small", open ? "▾" : "▸"),
+        );
+        const body = open ? this.renderBlackBoxEntry(e) : null;
+        return h(`div.bb-entry${open ? ".open" : ""}`, head, ...(body ? [body] : []));
+      }),
+    ];
+  }
+
+  private renderBlackBoxEntry(e: BlackBoxEntry): HTMLElement {
+    const m = e.machine;
+    const rows: Array<[string, string]> = [
+      ["State", `${m.state}${m.manual ? ` (driven by ${m.manual === "driver" ? "a person" : "the operator"})` : ""}`],
+      ["Speed", `${m.speedKmh} km/h, heading ${m.headingDeg}°, speed limit factor ${m.safetyFactor}`],
+      ["Job", m.job],
+      ["Thinking", m.thought],
+      ["Radio", m.radio ? "connected" : "LOST"],
+      ["Dust", e.dust ? `${Math.round(e.dust * 100)}%` : "clear air"],
+      ["True distance", e.trueDistanceM === null ? "–" : `${e.other} at ${e.trueDistanceM} m`],
+      ["Last decision", e.lastDecision ?? "none yet"],
+    ];
+    return h(
+      "div.bb-body",
+      h("table.grid", ...rows.map(([k, v]) => h("tr", h("td.muted", k), h("td", v)))),
+      h("div.small", h("b", "What it perceived nearby: ")),
+      e.perceived.length
+        ? h("ul.small", ...e.perceived.map((p) => h("li", `${p.cls} at ${p.distanceM} m, confidence ${Math.round(p.confidence * 100)}%, seen by ${p.seenBy.join(", ") || "–"}`)))
+        : h("div.small.muted", "Nothing on the shared map within its sensor range."),
+      e.unseen.length
+        ? h("div.small.bb-unseen", `Not on any sensor: ${e.unseen.map((u) => `${u.id} at ${u.distanceM} m`).join(", ")}.`)
+        : h("div.small.muted", "Every person within its sensor range was on the map."),
+      h(
+        "div.row",
+        h("button.btn.small.primary", { on: { click: () => this.replayClip(e) } }, "▶ Replay the 15 s before"),
+        h("button.btn.small", { on: { click: () => void this.shareClip(e) } }, "🔗 Share clip"),
+      ),
+    );
+  }
+
+  /** Rewind to 15 s before the entry and play to 5 s after it, following the machine through its eye. */
+  private replayClip(e: BlackBoxEntry): void {
+    this.seek(Math.max(0, e.tick - 150), () => {
+      if (!this.sim.machine(e.machineId)) return;
+      this.select(e.machineId);
+      this.view.layers.eye = true;
+      this.refreshControls();
+      this.refreshEye();
+      this.clip = { until: e.tick + 50, entry: e };
+      this.setSpeed(1);
+      this.el.caption.textContent = `🛑 Black box · ${e.machineId} · ${fmtTime(e.tick)} · ${e.text}`;
+      this.el.caption.style.display = "block";
+      this.paused = false;
+      this.refreshControls();
+    });
+  }
+
+  private async shareClip(e: BlackBoxEntry): Promise<void> {
+    const rec = this.replay?.rec ?? makeRecording(this.sim, `black box: ${e.machineId} ${e.text}`);
+    const url = `${location.origin}${location.pathname}${location.search}#${await encodeRun(rec)}&clip=${e.id}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      this.toast("Link copied: it replays the run and opens this clip.");
+    } catch {
+      this.toast("Couldn't copy the link.");
+    }
+  }
+
+  /** In a shared replay with a clip: once the entry exists, jump to it. */
+  private checkPendingClip(): void {
+    if (this.pendingClip === null) return;
+    const e = this.sim.blackbox.find((b) => b.id === this.pendingClip);
+    if (!e) {
+      if (this.speed < 16) this.setSpeed(16);
+      return;
+    }
+    this.pendingClip = null;
+    this.setTab("blackbox");
+    this.bbOpen = e.id;
+    this.replayClip(e);
+  }
+
   // ---------------------------------------------------------------- rewind
 
   /**
    * Rewind (or jump ahead within a known timeline) by rebuilding the state from the
    * command log. Playing on replays what happened; any intervention starts a branch.
    */
-  seek(tick: number): void {
+  seek(tick: number, then?: () => void): void {
     if (this.planning) return this.toast("Wait for the planner to finish first.");
     tick = Math.max(0, Math.round(tick));
     this.closeForecast(undefined, false);
@@ -1419,6 +1541,7 @@ export class App {
           ? `Back at ${fmtTime(tick)} (rebuilt in ${ms} ms). Play to replay what happened, or change something to branch.`
           : `At ${fmtTime(tick)} (rebuilt in ${ms} ms).`,
       );
+      then?.();
     }, 30);
   }
 
@@ -1508,6 +1631,7 @@ export class App {
     this.view.render(Math.min(1, this.acc / DT), dt);
     if (now - this.lastPanel > 200) {
       this.lastPanel = now;
+      this.checkPendingClip();
       this.refreshLive();
     }
     requestAnimationFrame((t) => this.frame(t));
@@ -2031,6 +2155,8 @@ export class App {
       );
       renderIf(body, key, () => [filters, ...(events.length ? events.map((e) => this.renderEvent(e)) : [h("div.small.muted", "Nothing of this kind yet.")])]);
       if (atBottom) body.scrollTop = body.scrollHeight;
+    } else if (this.tab === "blackbox") {
+      renderIf(body, `bb:${this.sim.blackbox.length}:${this.sim.blackbox.at(-1)?.id ?? 0}:${this.bbOpen}`, () => this.renderBlackBox());
     } else if (this.tab === "decisions") {
       const key = `dec:${this.host.decisions.length}:${this.sim.decisionLog.length}:${JSON.stringify(this.host.stats)}:${this.calibVersion}:${this.host.health?.claude}:${this.host.health?.jev}:${JSON.stringify(this.sim.kindThresholds)}`;
       renderIf(body, key, () => this.renderDecisions());
@@ -2273,6 +2399,7 @@ export class App {
       h("p", h("b", "No AI in the control loop. "), "Work is allocated by a contract-net auction, paths by A* on the fleet's shared map, traffic by cell reservations and one-lane corridor locks with deadlock breaking. A deterministic safety layer stops machines near perceived people and always overrides."),
       h("p", h("b", "Honest perception. "), "Machines never read ground truth for dynamic things. Sensors have range, field of view, occlusion, noise, misclassification and ghosts; detections from every machine (and the drone) are fused into shared tracks. The machine's-eye view (E) shows one machine's raw detections next to the truth; the fleet's-belief view (B) shows the whole map as the fleet knows it."),
       h("p", h("b", "Degrading safely. "), "Dust shortens sensor reach, so machines slow to stop within what they can still see. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."),
+      h("p", h("b", "Black box. "), "Every emergency stop, incident and near miss saves a snapshot of what that machine knew and did, including people within sensor range that no sensor had picked up. A clip rewinds the run to 15 s before and replays it through the machine's eye; since the snapshot is part of the deterministic state, the replay reaches the same entry."),
       h("p", h("b", "Rounded turns. "), "Machines drive cell centre to cell centre, which is what safety, reservations and replays use. On screen, each corner of a path is drawn as a short curve and the machine points along it, so turns look like a vehicle's, not a pivot; the drawn position is never more than about a quarter of a cell from the simulated one."),
       h("p", h("b", "Two sites. "), "The site picker switches between the quarry and an open-cut mine with two one-lane ramps. Only the site definition differs (layout, ramps, landmarks, presets and the planner's site facts); the fleet, traffic, safety and AI code is the same. Recordings and share links carry the site."),
       h("p", h("b", "Shift report. "), "The report is built from numbered facts the simulation logged. Every sentence cites its facts. Claude may write it, but a check removes any sentence that cites nothing or states a number its cited facts don't contain, so it can word things, not invent them."),

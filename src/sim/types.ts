@@ -317,4 +317,28 @@ export interface Metrics {
   replans: number;
   /** Ticks with a mission running: the denominator for throughput and utilisation. */
   missionTicks: number;
+  /** A moving machine passed a person within 7 m (ground truth), without an incident. */
+  nearMisses: number;
+}
+
+export type BlackBoxKind = "estop" | "incident" | "near_miss";
+
+/** What a machine knew and did at a safety event: the flight recorder's entry. */
+export interface BlackBoxEntry {
+  id: number;
+  tick: number;
+  kind: BlackBoxKind;
+  machineId: string;
+  /** Who or what else was involved (a person or machine id), if known. */
+  other: string | null;
+  text: string;
+  /** How far the other party really was (m), from ground truth. */
+  trueDistanceM: number | null;
+  machine: { state: string; speedKmh: number; headingDeg: number; safetyFactor: number; thought: string; job: string; radio: boolean; manual: string | null };
+  /** What its sensors and the shared map had near it (within its sensor range). */
+  perceived: Array<{ cls: string; distanceM: number; confidence: number; seenBy: string[] }>;
+  /** People really within its sensor range that no track was within 1.5 m of. */
+  unseen: Array<{ id: string; distanceM: number }>;
+  dust: number;
+  lastDecision: string | null;
 }

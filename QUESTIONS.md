@@ -274,3 +274,14 @@ by id, so the API still accepts no free text into the system prompt.
 - **Questions:** is a two-ramp pit the right second site, or would a different
   kind of operation (e.g. a road-building site or a port yard) show more? Should
   sites be loadable from a file (a site editor) rather than built in code?
+
+## 23. Black box
+
+Triggers: e-stop start, safety incident, and near miss (ground truth: a moving
+machine above about 5 km/h within 7 m of a person, not manually driven; once per
+person and machine per 30 s). Snapshots are capped at 300 per run.
+
+- **Default:** near misses count in metrics and the shift report but don't change
+  behaviour. Clips run 15 s before to 5 s after, at 1×.
+- **Questions:** what distance should count as a near miss on a real site (7 m is
+  a guess)? Should near misses between two machines count too?
