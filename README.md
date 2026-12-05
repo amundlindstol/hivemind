@@ -88,6 +88,15 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
   stops in the one cell it already holds (it can't get new reservations), its job goes
   back to the auction, its scans stop reaching the shared map, and others route around
   it. The link comes back on its own and it rejoins the work.
+- **👁 Sensor fault:** drop the eye on a machine to fail its lidar (again: its
+  camera instead; a third time: fixed). Without lidar it sees on cameras alone, at
+  half the reach, and slows to match. Without a camera it sees shapes but can't tell
+  a person from a post, so it slows for every unknown object as if it were a person
+  and never goes above 60%. Either way it finishes the trip under way and drives
+  to the workshop, and the drone flies a few cells ahead of it: what the drone sees
+  goes on the shared map, which is what the safety layer reads, so with the drone
+  overhead the machine may drive at normal speed again. The black box records the
+  failure.
 - **💰 Business case** (tab): this run against the same work done by a manned
   fleet. Measured from the run: tonnes, mission time, each machine's time working,
   driving and idling, hand-overs. Assumed and editable: diesel price, driver and
@@ -247,7 +256,7 @@ tests/           vitest: determinism, safety, recovery, planning, validation, se
 
 ```bash
 npm test                     # unit + scenario tests
-npm run fuzz -- 60           # 60 seeds of random people, debris, breakdowns, dust, rain, night, radio loss, blasts, faults, takeovers and mission changes
+npm run fuzz -- 60           # 60 seeds of random people, debris, breakdowns, dust, rain, night, radio loss, sensor faults, blasts, faults, takeovers and mission changes
 FUZZ_SITE=mine npm run fuzz -- 60   # the same on the open-cut mine
 npm run showcase:headless    # the showcase script without a browser
 npm run eval                 # compare decision engines on labelled cases
@@ -267,7 +276,8 @@ npm run build && npm run smoke   # a real browser runs a mission on the built ap
 - **Honest perception:** the controller plans on what the fleet has seen, not on
   ground truth, which is why a rockfall has to be discovered before it is avoided.
 - **Degrade safely:** a machine that loses its radio finishes the one cell it holds
-  and stops; dust lowers speed rather than hope; a 360° proximity ring covers the
+  and stops; dust, rain and darkness lower speed rather than hope; a failed sensor
+  means cautious mode and a drone escort to the workshop; a 360° proximity ring covers the
   cameras' blind spots, so nothing moves off with a person beside it.
 - **Predictive maintenance:** a trend in a signal (oil temperature) takes a machine
   out of the auction before it breaks, instead of a breakdown taking its work away.

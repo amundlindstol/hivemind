@@ -37,7 +37,7 @@ import { clear, fmtTime, h, renderIf } from "./dom";
 import { runForecasts } from "./forecastPool";
 import { Timeline } from "./timeline";
 
-type Tool = "select" | "person" | "debris" | "break" | "radio" | "blast";
+type Tool = "select" | "person" | "debris" | "break" | "radio" | "sensor" | "blast";
 type Tab = "events" | "blackbox" | "decisions" | "productivity" | "business" | "about";
 
 /** Event log filters: which event kinds each one shows (null = everything). */
@@ -68,11 +68,12 @@ const PRESETS: Record<SiteId, string[]> = {
 };
 
 const TOOL_HINTS: Record<Tool, string> = {
-  select: "Click a machine to inspect it. Drag to orbit, right-drag to pan, scroll to zoom. Sabotage: drag 👷 🪨 🔧 📡 onto the map.",
+  select: "Click a machine to inspect it. Drag to orbit, right-drag to pan, scroll to zoom. Sabotage: drag 👷 🪨 🔧 📡 👁 onto the map.",
   person: "Click the ground (or drag 👷 onto the map) to put a worker on site. The fleet only knows once a sensor sees them.",
   debris: "Click a road (or drag 🪨 onto it) to drop a rock. Machines must detect it before they can plan around it.",
   break: "Click a machine (or drag 🔧 onto it) to break it down. Again to repair.",
   radio: "Click a machine (or drag 📡 onto it) to cut its radio link for 30 s. It stops in place; its job goes back to the auction.",
+  sensor: "Click a machine (or drag 👁 onto it) to fail a sensor: first the lidar, then the camera, then fixed. It drives cautiously to the workshop; the drone flies ahead of it.",
   blast: "Click the ground (or drag 💥 onto it) to declare a blast: a 15 m exclusion zone is cleared and the shot fires after 30 s once nothing is inside.",
 };
 
@@ -151,7 +152,7 @@ function drawReliability(canvas: HTMLCanvasElement, results: CalibrationResult[]
 
 /** Changes when the fleet card's gauges would show something different. */
 function gaugeKey(m: Machine): string {
-  return `${Math.round(m.fuel * 100)}:${Math.round(m.hydTemp)}:${m.fault}`;
+  return `${Math.round(m.fuel * 100)}:${Math.round(m.hydTemp)}:${m.fault}:${m.sensorFault}`;
 }
 
 const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
@@ -359,6 +360,7 @@ export class App {
       ["debris", "🪨 Rockfall"],
       ["break", "🔧 Breakdown"],
       ["radio", "📡 Radio loss"],
+      ["sensor", "👁 Sensor"],
       ["blast", "💥 Blast"],
     ];
     for (const [t, label] of tools) {
@@ -717,7 +719,7 @@ export class App {
     const fov = m.spec.sensorFov >= Math.PI * 2 - 1e-6 ? "360°" : `${Math.round((m.spec.sensorFov * 180) / Math.PI)}°`;
     const full = m.spec.sensorRange * CELL_METERS;
     const reach = Math.round(full * this.sim.sensorFactor(m));
-    const range = reach < full ? `${reach} of ${full} m (weather)` : `${full} m`;
+    const range = reach < full ? `${reach} of ${full} m (${[m.sensorFault && `${m.sensorFault} out`, this.sim.weatherFactor(m) < 1 && "weather"].filter(Boolean).join(", ")})` : `${full} m`;
     const title = `${m.id}'s eye · ${range} · ${fov}${m.spec.flies ? " · looking down" : " · needs line of sight"}`;
     if (el.eyeTitle.textContent !== title) el.eyeTitle.textContent = title;
     const rec = this.sim.world.lastScans.get(m.id);
@@ -823,7 +825,7 @@ export class App {
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
       const { cell, machineId } = this.view.pick(e.clientX, e.clientY);
-      if (tool === "break" || tool === "radio") {
+      if (tool === "break" || tool === "radio" || tool === "sensor") {
         const m = machineId ? this.sim.machine(machineId) : undefined;
         this.view.hover(m ? m.cell : cell, m ? 0xffd34d : 0xff4d4f);
       } else {
@@ -851,11 +853,11 @@ export class App {
 
   /** Put a worker, a rock or a breakdown where the user pointed. Returns false if the spot doesn't take it. */
   private applyTool(tool: Exclude<Tool, "select">, cell: Cell | null, machineId: string | null): boolean {
-    if (this.challenge && (tool === "radio" || tool === "blast")) {
-      this.toast(`${tool === "radio" ? "Radio loss" : "Blasting"} isn't part of the challenge's sabotage budget.`);
+    if (this.challenge && (tool === "radio" || tool === "blast" || tool === "sensor")) {
+      this.toast(`${tool === "radio" ? "Radio loss" : tool === "sensor" ? "Sensor faults" : "Blasting"} isn't part of the challenge's sabotage budget.`);
       return false;
     }
-    if (this.challenge && tool !== "radio" && tool !== "blast") {
+    if (this.challenge && tool !== "radio" && tool !== "blast" && tool !== "sensor") {
       const kind: SabotageKind = tool === "person" ? "spawnPerson" : tool === "debris" ? "placeDebris" : "breakMachine";
       const broken = tool === "break" && machineId && this.sim.machine(machineId)?.broken;
       if (broken) {
@@ -909,6 +911,27 @@ export class App {
         }
         this.sim.enqueue({ type: "setComms", machineId, seconds: m.commsLost ? 0 : 30 });
         this.toast(m.commsLost ? `${m.name}'s link restored.` : `${m.name} lost its radio link for 30 s. It stops where it is.`);
+        return true;
+      }
+      case "sensor": {
+        const m = machineId ? this.sim.machine(machineId) : undefined;
+        if (!m || m.spec.flies || m.kind === "water") {
+          this.toast("Drop the eye on a truck, loader or excavator to fail one of its sensors.");
+          return false;
+        }
+        if (m.broken) {
+          this.toast(`${m.name} is broken down; its sensors don't matter right now.`);
+          return false;
+        }
+        const next = m.sensorFault === null ? "lidar" : m.sensorFault === "lidar" ? "camera" : null;
+        this.sim.enqueue({ type: "sensorFault", machineId: m.id, sensor: next });
+        this.toast(
+          next === "lidar"
+            ? `${m.name}'s lidar failed: cameras only, half the reach. It slows down and heads to the workshop after this trip.`
+            : next === "camera"
+              ? `${m.name}'s camera failed instead: lidar sees shapes but can't tell a person from a post, so it treats every unknown as a person.`
+              : `${m.name}'s sensors fixed.`,
+        );
         return true;
       }
     }
@@ -1399,10 +1422,10 @@ export class App {
     const entries = [...this.sim.blackbox].reverse();
     const intro = h(
       "p.small.muted",
-      "A flight recorder for safety events. At every emergency stop, incident and near miss (a moving machine within 7 m of a person) the simulation saves what that machine knew and did: speed, state, what its sensors had near it, who it had not seen, and its last decision. Replay a clip to watch the 15 s before it through the machine's eye.",
+      "A flight recorder for safety events. At every emergency stop, incident, near miss and sensor failure (a moving machine within 7 m of a person) the simulation saves what that machine knew and did: speed, state, what its sensors had near it, who it had not seen, and its last decision. Replay a clip to watch the 15 s before it through the machine's eye.",
     );
     if (!entries.length) return [intro, h("div.small.muted", "Nothing recorded yet. Drop a worker in front of a moving machine to see one.")];
-    const kindLabel: Record<BlackBoxKind, string> = { estop: "E-stop", incident: "INCIDENT", near_miss: "Near miss" };
+    const kindLabel: Record<BlackBoxKind, string> = { estop: "E-stop", incident: "INCIDENT", near_miss: "Near miss", sensor_fault: "Sensor fault" };
     return [
       intro,
       ...entries.map((e) => {
@@ -1430,6 +1453,7 @@ export class App {
       ["Job", m.job],
       ["Thinking", m.thought],
       ["Radio", m.radio ? "connected" : "LOST"],
+      ["Sensors", m.sensorFault ? `${m.sensorFault} FAILED` : "all working"],
       ["Weather", [e.dust ? `dust ${Math.round(e.dust * 100)}%` : "", e.rain ? `rain ${Math.round(e.rain * 100)}%` : "", e.night ? "night" : ""].filter(Boolean).join(", ") || "clear, daylight"],
       ["True distance", e.trueDistanceM === null ? "–" : `${e.other} at ${e.trueDistanceM} m`],
       ["Last decision", e.lastDecision ?? "none yet"],
@@ -1973,6 +1997,7 @@ export class App {
           "div.gauges",
           h(`span${low}`, { title: "Fuel. Below a reserve plus one typical job, the machine takes no new work and refuels." }, `⛽ ${Math.round(m.fuel * 100)}%`),
           h(`span${hot}`, { title: `Hydraulic oil temperature. Normal ≈ 70 °C; no new work from ${HYD_WATCH}, off to the workshop at ${HYD_PULL}, fails at ${HYD_FAIL}.` }, `🌡 ${m.hydTemp.toFixed(0)} °C${m.hydTemp >= HYD_WATCH ? " ↑" : ""}`),
+          m.sensorFault ? h("span.hot", { title: "A failed sensor: the machine drives cautiously until the workshop replaces it." }, `👁 ${m.sensorFault} out${this.sim.escortOf === m.id ? " · drone escort" : ""}`) : null,
         ),
       );
     }
@@ -2542,7 +2567,7 @@ export class App {
       h("p", h("b", "Two speeds of thinking. "), "The mission planner (System 2) is an LLM that outputs a typed task graph via structured outputs. A strict schema plus a semantic validator (routes, capacities, materials, dependencies) rejects bad plans and feeds the errors back for repair. Per-machine decisions (System 1) are small typed questions answered by a rule engine, Claude, or a dedicated decision model like Jev, each with a confidence. Below a threshold the question goes to a remote operator."),
       h("p", h("b", "No AI in the control loop. "), "Work is allocated by a contract-net auction, paths by A* on the fleet's shared map, traffic by cell reservations and one-lane corridor locks with deadlock breaking. A deterministic safety layer stops machines near perceived people and always overrides."),
       h("p", h("b", "Honest perception. "), "Machines never read ground truth for dynamic things. Sensors have range, field of view, occlusion, noise, misclassification and ghosts; detections from every machine (and the drone) are fused into shared tracks. The machine's-eye view (E) shows one machine's raw detections next to the truth; the fleet's-belief view (B) shows the whole map as the fleet knows it."),
-      h("p", h("b", "Degrading safely. "), "Dust, rain and darkness shorten sensor reach, and wet roads lengthen the stop zone, so machines slow to stop within what they can still see. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."),
+      h("p", h("b", "Degrading safely. "), "Dust, rain and darkness shorten sensor reach, and wet roads lengthen the stop zone, so machines slow to stop within what they can still see. A machine with a failed lidar or camera drives in cautious mode to the workshop, with the drone flying ahead of it to watch the road: the drone's view goes on the shared map, and the safety layer reads that map. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."),
       h("p", h("b", "Business case. "), "The same work costed two ways: autonomous, as measured in this run (one remote operator, the kit per machine-hour), and manned (a driver per machine, with part of the shift lost to breaks and changeovers). Fuel is estimated from each machine's time working, driving and idling. Every assumption is editable on the tab."),
       h("p", h("b", "Black box. "), "Every emergency stop, incident and near miss saves a snapshot of what that machine knew and did, including people within sensor range that no sensor had picked up. A clip rewinds the run to 15 s before and replays it through the machine's eye; since the snapshot is part of the deterministic state, the replay reaches the same entry."),
       h("p", h("b", "Rounded turns. "), "Machines drive cell centre to cell centre, which is what safety, reservations and replays use. On screen, each corner of a path is drawn as a short curve and the machine points along it, so turns look like a vehicle's, not a pivot; the drawn position is never more than about a quarter of a cell from the simulated one."),

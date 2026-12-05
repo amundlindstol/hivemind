@@ -1654,3 +1654,7 @@ table.grid td.wrap {
 .bc-field input {
   width: 70px;
 }
+.bb-kind.sensor_fault {
+  background: #1f3340;
+  color: #6bc4ff;
+}

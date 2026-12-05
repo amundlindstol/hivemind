@@ -56,6 +56,7 @@ export function createMachine(entry: FleetEntry, home: Cell): Machine {
     estopTicks: 0,
     proximity: Infinity,
     commsLost: null,
+    sensorFault: null,
     manual: null,
     fuel: START_FUEL[entry.id] ?? 0.8,
     hydTemp: 45,

@@ -59,8 +59,7 @@ import {
   TICK_HZ,
   type TaskRuntime,
   type TimedCommand,
-  type Track,
-} from "./types";
+  type Track, type SensorKind } from "./types";
 
 export interface SimOptions {
   seed?: number;
@@ -138,6 +137,8 @@ export class Simulation {
   readonly recorded: TimedCommand[] = [];
   /** Airborne dust, 0..1 (see setDust). */
   dust = 0;
+  /** The ground machine the drone is flying ahead of, if any (see escort). */
+  escortOf: string | null = null;
   /** Rain, 0..1, and darkness (see setWeather). */
   rain = 0;
   night = false;
@@ -232,6 +233,7 @@ export class Simulation {
     if (this.tick % 10 === 0) {
       this.upkeep();
       this.auction();
+      this.escort();
     }
     for (const m of this.machines) this.updateMachine(m);
     for (const m of this.machines) this.wear(m);
@@ -267,6 +269,9 @@ export class Simulation {
         break;
       case "breakMachine":
         this.breakMachine(c.machineId);
+        break;
+      case "sensorFault":
+        this.setSensorFault(c.machineId, c.sensor);
         break;
       case "setWeather":
         this.setWeather(c.rain, c.night);
@@ -576,7 +581,8 @@ export class Simulation {
     const SLOW = "slowed: ";
     if (!t.note || t.note.startsWith(SLOW)) {
       const truck = this.machines.find((m) => m.kind === "truck");
-      const f = truck ? this.sightSpeedFactor(truck) * this.tractionFactor() : 1;
+      // Weather only: one truck with a failed sensor doesn't slow the task's other trucks.
+      const f = truck ? this.speedForReach(truck, this.weatherFactor(truck)) * this.tractionFactor() : 1;
       const why = [this.dust > 0 && "dust", this.rain > 0 && "rain", this.night && "darkness"].filter(Boolean).join(" and ");
       const note = t.status === "active" && f < 1 ? `${SLOW}${why || "poor sight"}, machines at ${Math.round(f * 100)}% speed to stop within sight` : "";
       if (t.note !== note) t.note = note;
@@ -1911,6 +1917,12 @@ export class Simulation {
       m.estopTicks = 0;
       m.clearTicks = 0;
     }
+    if (m.sensorFault === "camera" && !this.escorted(m)) {
+      for (const t of this.world.tracks) {
+        if (t.cls !== "unknown" || this.tick - t.lastTick > 8) continue;
+        nearest = Math.min(nearest, Math.max(SAFETY.stopDistance, Math.hypot(t.pos.x - m.pos.x, t.pos.y - m.pos.y)));
+      }
+    }
     m.safetyFactor = nearest < SAFETY.slowDistance ? 0.3 + 0.7 * ((nearest - SAFETY.stopDistance) / (SAFETY.slowDistance - SAFETY.stopDistance)) : 1;
     m.safetyFactor = Math.max(0.3, Math.min(1, m.safetyFactor));
   }
@@ -2612,6 +2624,15 @@ export class Simulation {
       if (m.spec.flies || m.kind === "water" || this.offline(m) || m.pendingDecision) continue;
       if (m.job?.type === "refuel" || m.job?.type === "service") continue;
       const free = !m.job || m.job.type === "park";
+      // A failed sensor: finish the haul trip under way (it's cautious anyway), then the workshop.
+      if (m.sensorFault && (free || m.job?.type === "serve" || m.job?.type === "clear")) {
+        const reason = `${m.sensorFault} replacement`;
+        if (m.job) this.abortJob(m, `${m.sensorFault} failed`);
+        m.job = { type: "service", phase: "to_bay", timer: 0, reason };
+        m.thought = `My ${m.sensorFault} is out: driving to the workshop slowly${this.machines.some((d) => d.spec.flies && !this.offline(d)) ? ", the drone watching the road ahead" : ""}.`;
+        this.log("auction", `${m.id} goes to the workshop for a ${reason}; it takes no new work until it's fixed.`, m.id);
+        continue;
+      }
       // A loader running warm hands its pile over if another loader is free to take it.
       const relief =
         m.job?.type === "serve" &&
@@ -2676,8 +2697,9 @@ export class Simulation {
     m.state = "servicing";
     this.brake(m);
     if (--job.timer > 0) return true;
-    const found = m.fault ? "a failing hydraulic pump seal, replaced" : "nothing wrong; the oil was hot from hard work";
+    const found = [m.sensorFault && `a failed ${m.sensorFault}, replaced and calibrated`, m.fault && "a failing hydraulic pump seal, replaced"].filter(Boolean).join(" and ") || "nothing wrong; the oil was hot from hard work";
     m.fault = false;
+    m.sensorFault = null;
     m.hydTemp = 50;
     m.job = null;
     m.thought = `Serviced: ${found}. Back in service.`;
@@ -3046,6 +3068,11 @@ export class Simulation {
 
   /** How far a machine's sensors reach in the dust, as a fraction of their clear-air range. The drone flies above most of it. */
   sensorFactor(m: Machine): number {
+    return this.weatherFactor(m) * (m.sensorFault === "lidar" ? 0.5 : m.sensorFault === "camera" ? 0.8 : 1);
+  }
+
+  /** What the weather leaves of a healthy machine's sensor reach. */
+  weatherFactor(m: Machine): number {
     const dust = (m.spec.flies ? 0.3 : 0.6) * this.dust;
     // Rain scatters lidar and blurs cameras; at night the cameras lose most of their reach (lidar doesn't).
     const rain = (m.spec.flies ? 0.3 : 0.15) * this.rain;
@@ -3081,6 +3108,48 @@ export class Simulation {
       );
   }
 
+  private setSensorFault(id: string, sensor: SensorKind | null): void {
+    const m = this.machine(id);
+    if (!m || m.spec.flies || m.kind === "water" || m.broken || m.sensorFault === sensor) return;
+    const was = m.sensorFault;
+    m.sensorFault = sensor;
+    if (!sensor) {
+      this.log("info", `${m.id}: ${was} working again.`, m.id);
+      return;
+    }
+    const reach = Math.round(m.spec.sensorRange * this.sensorFactor(m) * CELL_METERS);
+    const what =
+      sensor === "lidar"
+        ? `lidar failed. Cameras only: it sees ${reach} m instead of ${m.spec.sensorRange * CELL_METERS} m`
+        : `camera failed. Lidar only: it sees shapes but can't tell a person from a post, so it treats every unknown as a person and keeps under 60% speed`;
+    m.thought = `My ${sensor} failed. Driving on what's left, slowly, and going to the workshop as soon as this trip is done.`;
+    this.log("warning", `${m.id}: ${what}. Cautious mode until the workshop replaces it.`, m.id);
+    this.record(m, "sensor_fault", `${sensor === "lidar" ? "Lidar" : "Camera"} failed.`, null);
+  }
+
+  /**
+   * The drone flies a few cells ahead of a machine with a failed sensor on its way to the
+   * workshop: what the drone sees goes on the shared map, and the safety layer reads that map.
+   */
+  private escort(): void {
+    const drone = this.machines.find((m) => m.spec.flies && !this.offline(m));
+    if (!drone) return;
+    const ward = this.machines.find((m) => m.sensorFault && !m.broken && m.job?.type === "service" && m.job.phase === "to_bay");
+    const free = !drone.job || drone.job.type === "park" || drone.job.type === "patrol";
+    if (ward && free) {
+      const ahead = ward.path[Math.min(ward.path.length - 1, ward.pathIndex + 3)] ?? ward.cell;
+      drone.job = { type: "patrol", waypoints: [cellCenter(ahead)], index: 0 };
+      if (this.escortOf !== ward.id) {
+        drone.thought = `Flying ahead of ${ward.id} (${ward.sensorFault} out) to the workshop: what I see goes on the map it drives by.`;
+        this.log("auction", `${drone.id} escorts ${ward.id} to the workshop: its ${ward.sensorFault} is out, the drone watches the road ahead.`, drone.id);
+      }
+      this.escortOf = ward.id;
+    } else if (this.escortOf) {
+      if (drone.job?.type === "patrol") drone.job = null; // the auction hands out the usual patrol
+      this.escortOf = null;
+    }
+  }
+
   /** Grip on wet roads: top speed drops with the rain. */
   tractionFactor(): number {
     return 1 - 0.15 * this.rain;
@@ -3092,7 +3161,22 @@ export class Simulation {
    */
   sightSpeedFactor(m: Machine): number {
     if (m.spec.flies) return 1;
-    const f = this.sensorFactor(m);
+    // With the drone overhead, a machine with a failed sensor sees through the drone's eyes.
+    const escorted = this.escorted(m);
+    const f = escorted ? this.weatherFactor(m) : this.sensorFactor(m);
+    // Cautious mode: without its camera it can't tell people from objects, so it never goes fast.
+    if (m.sensorFault === "camera" && !escorted) return Math.min(0.6, this.speedForReach(m, f));
+    return this.speedForReach(m, f);
+  }
+
+  /** The drone is flying ahead of `m` and close enough to see what's in front of it. */
+  escorted(m: Machine): boolean {
+    if (this.escortOf !== m.id) return false;
+    const d = this.machines.find((o) => o.spec.flies && !this.offline(o));
+    return !!d && Math.hypot(d.pos.x - m.pos.x, d.pos.y - m.pos.y) < 4;
+  }
+
+  private speedForReach(m: Machine, f: number): number {
     if (f >= 1 && this.rain === 0) return 1;
     const range = m.spec.sensorRange;
     const reach = range * f;
@@ -3140,6 +3224,7 @@ export class Simulation {
         job: m.job ? `${m.job.type}${"phase" in m.job ? ` (${m.job.phase})` : ""}` : "none",
         radio: !m.commsLost,
         manual: m.manual ? m.manual.by : null,
+        sensorFault: m.sensorFault,
       },
       perceived: tracks.slice(0, 8).map((t) => ({ cls: t.cls, distanceM: Math.round(near(t.pos) * CELL_METERS), confidence: Math.round(t.confidence * 100) / 100, seenBy: [...t.seenBy] })),
       unseen: this.people

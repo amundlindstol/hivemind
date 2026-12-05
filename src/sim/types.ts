@@ -126,6 +126,8 @@ export interface Machine {
   proximity: number;
   /** Radio link to the site controller lost: until which tick, and the cell it stops in. */
   commsLost: { until: number; stop: Cell } | null;
+  /** A failed sensor: the machine drives on what's left, cautiously, until the workshop fixes it. */
+  sensorFault: SensorKind | null;
   /**
    * Not under the fleet controller: a person drives it (the manned water truck) or the
    * remote operator took over. The controller only knows its position, like GPS.
@@ -276,6 +278,8 @@ export type Command =
   /** Rain 0..1 and night: sensors see less, wet roads need longer to stop. */
   | { type: "setWeather"; rain?: number; night?: boolean }
   | { type: "setComms"; machineId: string; seconds: number }
+  /** Fail one of a machine's sensors (null: fixed on the spot). */
+  | { type: "sensorFault"; machineId: string; sensor: SensorKind | null }
   | { type: "setManned"; on: boolean }
   | { type: "takeControl"; machineId: string; on: boolean }
   | { type: "drive"; machineId: string; throttle: number; steer: number }
@@ -323,7 +327,10 @@ export interface Metrics {
   nearMisses: number;
 }
 
-export type BlackBoxKind = "estop" | "incident" | "near_miss";
+/** Lidar measures distance in any light but can't tell what a thing is; cameras classify but need light. */
+export type SensorKind = "lidar" | "camera";
+
+export type BlackBoxKind = "estop" | "incident" | "near_miss" | "sensor_fault";
 
 /** What a machine knew and did at a safety event: the flight recorder's entry. */
 export interface BlackBoxEntry {
@@ -336,7 +343,7 @@ export interface BlackBoxEntry {
   text: string;
   /** How far the other party really was (m), from ground truth. */
   trueDistanceM: number | null;
-  machine: { state: string; speedKmh: number; headingDeg: number; safetyFactor: number; thought: string; job: string; radio: boolean; manual: string | null };
+  machine: { state: string; speedKmh: number; headingDeg: number; safetyFactor: number; thought: string; job: string; radio: boolean; manual: string | null; sensorFault?: SensorKind | null };
   /** What its sensors and the shared map had near it (within its sensor range). */
   perceived: Array<{ cls: string; distanceM: number; confidence: number; seenBy: string[] }>;
   /** People really within its sensor range that no track was within 1.5 m of. */

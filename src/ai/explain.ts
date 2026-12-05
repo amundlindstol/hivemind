@@ -146,6 +146,12 @@ export function machineFacts(sim: Simulation, id: string): Fact[] {
     if (nearest) facts.push({ kind: "safety", text: `Shared map: ${nearest.cls} track ${nearest.id} ${(nearest.d * CELL_METERS).toFixed(0)} m away (confidence ${Math.round(nearest.conf * 100)}%). It stops for a person within ${(2.2 * CELL_METERS).toFixed(0)} m ahead.` });
     if (Number.isFinite(m.proximity)) facts.push({ kind: "safety", text: `Its 360° proximity sensor has a return ${(m.proximity * CELL_METERS).toFixed(0)} m away.` });
   }
+  if (m.sensorFault) {
+    facts.push({
+      kind: "weather",
+      text: `Its ${m.sensorFault} has failed: ${m.sensorFault === "lidar" ? "cameras only, at half the reach" : "it sees shapes but can't classify them, so unknown objects count as people"}. It runs at ${Math.round(sim.sightSpeedFactor(m) * 100)}% speed${sim.escorted(m) ? ", with the drone overhead watching the road ahead" : ""} until the workshop replaces it.`,
+    });
+  }
   if (sim.dust > 0 || sim.rain > 0 || sim.night) {
     const what = [sim.dust > 0 && `dust ${Math.round(sim.dust * 100)}%`, sim.rain > 0 && `rain ${Math.round(sim.rain * 100)}%`, sim.night && "night"].filter(Boolean).join(", ");
     const wet = sim.rain > 0 ? ` On wet roads it needs ${Math.round(sim.stopDistance() * CELL_METERS)} m to stop.` : "";

@@ -312,3 +312,21 @@ speed never below 25%.
 - **Questions:** would a day–night cycle over a long shift be worth it (the
   business case could then count night shifts)? Should heavy rain close the
   ramps, as some sites do?
+
+## 26. Sensor faults
+
+Lidar out: reach × 0.5 (cameras only). Camera out: reach × 0.8, three in four
+people come out as "unknown", unknown objects count as people for the speed
+limit, and speed is capped at 60%. Repair: the trip under way is finished, then
+30 s in the workshop. The drone escorts one machine at a time, flying three cells
+ahead; within 4 cells of it the machine drives at weather speed.
+
+- **Default:** the machine knows at once that a sensor failed (self-diagnosis);
+  no gradual degradation such as a dirty lens.
+- **Questions:** should a machine with no camera stop work entirely on a site with
+  people, rather than drive cautiously? Should the operator be asked first?
+- **Known:** the fuzz's quiet-task check flags one quarry seed of 150 (seed 31):
+  haul-b goes 6 minutes without a delivery after a radio loss and a breakdown,
+  each with a load on board (leftover loads are tipped and don't count), and its
+  loader breaking down. Each event is in the log, but the task card doesn't say
+  why it is quiet. The fleet is not stuck; the mission finishes.

@@ -98,6 +98,8 @@ export class WorldModel {
    * misclassification more likely.
    */
   scan(machine: Machine, truth: Grid, people: readonly Person[], tick: number, rng: Rng, rangeFactor = 1, noise = 0): Detection[] {
+    // Without its camera a machine sees shapes on the lidar but can't tell a person from a post.
+    const noCamera = machine.sensorFault === "camera";
     const fov = machine.spec.sensorFov;
     const range = machine.spec.sensorRange * rangeFactor;
     const flies = machine.spec.flies;
@@ -143,7 +145,7 @@ export class WorldModel {
       }
       truthOf.push(p.id);
       const far = d / range;
-      const cls: DetectionClass = rng.chance(Math.min(0.9, (far > 0.6 ? 0.45 : far > 0.35 ? 0.12 : 0.02) * (1 + noise))) ? "unknown" : "person";
+      const cls: DetectionClass = rng.chance(noCamera ? 0.75 : Math.min(0.9, (far > 0.6 ? 0.45 : far > 0.35 ? 0.12 : 0.02) * (1 + noise))) ? "unknown" : "person";
       detections.push({
         cls,
         pos: { x: p.pos.x + rng.gaussian(0, 0.15), y: p.pos.y + rng.gaussian(0, 0.15) },

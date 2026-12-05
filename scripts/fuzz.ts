@@ -88,6 +88,13 @@ for (let seed = 1; seed <= n; seed++) {
         events.push(`${night ? "night" : "day"}@${t}`);
       }
     }
+    // FUZZ_NO_SENSORS=1 likewise for lidar and camera failures.
+    if (!process.env.FUZZ_NO_SENSORS && r.chance(0.004)) {
+      const m = r.pick(sim.machines.filter((m) => !m.spec.flies && m.kind !== "water"));
+      const sensor = r.pick(["lidar", "camera"] as const);
+      sim.enqueue({ type: "sensorFault", machineId: m.id, sensor });
+      events.push(`${sensor} ${m.id}@${t}`);
+    }
     // FUZZ_NO_COMMS=1 likewise for radio loss.
     if (!process.env.FUZZ_NO_COMMS && r.chance(0.008)) {
       const m = r.pick(sim.machines);
@@ -133,7 +140,7 @@ for (let seed = 1; seed <= n; seed++) {
       const ids = process.env.FUZZ_WATCH.split(",");
       console.log(`t=${t} ` + sim.machines.filter((m) => ids.includes(m.id)).map((m) => `${m.id} ${m.state} @${m.cell.x},${m.cell.y} wait=${m.waitTicks} goal=${m.goal?.x},${m.goal?.y} path=${m.path.slice(m.pathIndex, m.pathIndex + 4).map((c) => `${c.x},${c.y}`).join(" ")} hold=${m.hold ? `${m.hold.cell.x},${m.hold.cell.y}` : "-"} rc=${m.replanCooldown} | ${m.thought}`).join("\n     "));
     }
-    if (only !== null && process.env.FUZZ_TRACE && t % 1000 === 0) {
+    if (only !== null && process.env.FUZZ_TRACE && t % Number(process.env.FUZZ_TRACE_EVERY ?? 1000) === 0) {
       console.log(`t=${t} ` + sim.tasks.map((k) => `${k.spec.id}:${k.status}:${k.delivered}:${k.note}`).join(" | "));
       console.log("   " + sim.machines.map((m) => `${m.id}:${m.state}@${m.cell.x},${m.cell.y}:${m.job?.type ?? "-"}/${(m.job as { phase?: string } | null)?.phase ?? ""}`).join(" "));
     }

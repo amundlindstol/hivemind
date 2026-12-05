@@ -97,6 +97,10 @@ confirms the replay reproduced the original state exactly.
 - **🌙 Night, then 🌧 twice** (`k`, `g`, `g`): a wet night. Headlights come on,
   rain falls, the stop zone grows to 14 m and the task card says "slowed: rain and
   darkness, machines at 37% speed". Press `k` again for daylight.
+- **👁 Sensor** dropped on a loaded truck: its lidar fails, it slows to the speed
+  its cameras can stop within, tips its load, then drives to the workshop with the
+  drone flying just ahead ("drone escort" on its card). The black box has the
+  failure.
 - **📡 Radio loss** on a moving truck: it stops in the cell it holds, its trip goes
   back to the auction, and 30 s later it rejoins.
 - **💰 Business case** at the end of a haul: cost per tonne against a manned
