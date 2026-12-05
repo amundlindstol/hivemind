@@ -44,6 +44,18 @@ export function setLampsBright(on: boolean): void {
   MATS.light.emissiveIntensity = on ? 3 : 0.6;
 }
 
+/** Marks a battery-electric truck: a green band round the body, and a ring that pulses while it charges. */
+export function buildElectricBadge(): { band: THREE.Mesh; ring: THREE.Mesh } {
+  const band = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.09, 0.86), new THREE.MeshStandardMaterial({ color: 0x3ddc97, emissive: 0x3ddc97, emissiveIntensity: 0.6 }));
+  band.position.set(0, 0.62, 0);
+  band.visible = false;
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.75, 0.9, 32), new THREE.MeshBasicMaterial({ color: 0x3ddc97, transparent: true, opacity: 0.6, depthWrite: false, side: THREE.DoubleSide }));
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.06;
+  ring.visible = false;
+  return { band, ring };
+}
+
 let poolTexture: THREE.CanvasTexture | null = null;
 /** A soft cone of light on the ground in front of a machine, for night. Faces +X like the models. */
 export function buildHeadlights(): THREE.Group {

@@ -94,6 +94,11 @@ confirms the replay reproduced the original state exactly.
 - **🌫 Weather** (`w` twice for heavy dust): sensors reach less, so the fleet drives
   at the speed that lets it stop within what it can still see. The event log says
   by how much; the eye view fogs out.
+- **⚡ Electric** (`v`) with a long haul at 8×: green-banded trucks, a ring pulsing
+  under one at the charger. A couple of minutes before the grid peak the log shows
+  "charges ahead of the grid peak"; when it starts, a truck mid-charge stops at 50%.
+  Afterwards the business case shows kWh instead of litres, and how much was bought
+  at peak price.
 - **🌙 Night, then 🌧 twice** (`k`, `g`, `g`): a wet night. Headlights come on,
   rain falls, the stop zone grows to 14 m and the task card says "slowed: rain and
   darkness, machines at 37% speed". Press `k` again for daylight.

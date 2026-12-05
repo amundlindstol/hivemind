@@ -1703,3 +1703,7 @@ table.grid td.wrap {
   cursor: pointer;
   text-decoration: underline dotted;
 }
+.dust-btn.peak {
+  color: #ffcf5a;
+  border-color: #ffcf5a88;
+}

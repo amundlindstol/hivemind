@@ -344,3 +344,29 @@ answers, at low effort.
   request and the fact check are covered by tests.
 - **Questions:** would follow-up questions (a short chat) be worth the extra
   tokens? Should answers be able to cite the black box clip directly (play it)?
+
+## 28. Electric haulers
+
+All four trucks switch together (one toggle); loaders and the excavator stay
+diesel. Packs of 500 kWh; drain 1.5× a diesel tank's at game speed, 2.2× on a ramp
+climb, 60% back on a ramp descent. The chargers are the fuel bay's two spots at
+600 kW, sharing a connection worth 1.5 chargers (0.6 during a peak). The grid peaks
+from minute 5 to 8 of every 10 of site time, at 3× the price. Business case: 0.10
+per kWh off-peak, 0.03 kg CO₂ per kWh, 170 kWh/h driving, 60 working, 4 idling.
+
+- **Default:** a fixed peak schedule, rather than a price feed. Trucks don't skip a
+  trip to save charge; they go when they are free.
+- **Questions:** mixed fleets (some diesel, some electric) and per-truck switching?
+  Would a site run on a real day-ahead price curve be more convincing than a
+  repeating peak?
+
+## 29. Fuel bay or workshop cut off
+
+Found by the fuzz (mine, seed 42): blast fly-rock on the fuel bay and the workshop,
+and the only excavator low on fuel and with a hydraulic fault. It waited for a bay
+it couldn't reach instead of clearing the rock, and broke down. Now a machine whose
+bay has no route on the fleet's map stays in the auction (and drops a trip to it),
+so the excavator clears the way first.
+
+- **Default:** a machine keeps working on low fuel (tanks never run completely dry
+  in the simulation) or hot oil while its bay is cut off.

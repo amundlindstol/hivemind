@@ -95,6 +95,12 @@ for (let seed = 1; seed <= n; seed++) {
       sim.enqueue({ type: "sensorFault", machineId: m.id, sensor });
       events.push(`${sensor} ${m.id}@${t}`);
     }
+    // FUZZ_NO_ELECTRIC=1 likewise for battery-electric trucks.
+    if (!process.env.FUZZ_NO_ELECTRIC && r.chance(0.003)) {
+      const on = !sim.machines.some((m) => m.electric);
+      sim.enqueue({ type: "setElectric", on });
+      events.push(`${on ? "electric" : "diesel"}@${t}`);
+    }
     // FUZZ_NO_COMMS=1 likewise for radio loss.
     if (!process.env.FUZZ_NO_COMMS && r.chance(0.008)) {
       const m = r.pick(sim.machines);

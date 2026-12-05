@@ -31,6 +31,11 @@ export interface Assumptions {
   daysPerYear: number;
   /** kg CO2 per litre of diesel burned. */
   co2PerLitre: number;
+  /** Electricity off-peak, per kWh, and how many times that a grid peak costs. */
+  electricityPerKwh: number;
+  peakPriceFactor: number;
+  /** kg CO2 per kWh from the grid (Nordic hydro is low). */
+  gridCo2PerKwh: number;
 }
 
 export const DEFAULT_ASSUMPTIONS: Assumptions = {
@@ -45,7 +50,13 @@ export const DEFAULT_ASSUMPTIONS: Assumptions = {
   autonomousHoursPerDay: 20,
   daysPerYear: 250,
   co2PerLitre: 2.68,
+  electricityPerKwh: 0.1,
+  peakPriceFactor: 3,
+  gridCo2PerKwh: 0.03,
 };
+
+/** Typical electricity use of a battery hauler, kWh per hour: working, driving, idling (regen included). */
+export const ELECTRIC_TRUCK_KWH = { working: 60, driving: 170, idling: 4 };
 
 /** Typical diesel use, litres per hour: working (loading, digging, tipping), driving, idling. */
 export const FUEL_RATES: Record<MachineKind, { working: number; driving: number; idling: number }> = {
@@ -68,6 +79,7 @@ export interface CaseColumn {
   autonomy: number;
   total: number;
   litres: number;
+  kwh: number;
   co2kg: number;
   perTonne: number;
   co2PerTonne: number;
@@ -87,12 +99,19 @@ export interface BusinessCase {
 
 const hoursIn = (m: Machine, states: MachineState[]) => states.reduce((a, s) => a + (m.stats.stateTicks[s] ?? 0), 0) / TICK_HZ / 3600;
 
-/** Litres the machines burned in this run, from their time in each state. */
+/** Litres the machines burned in this run, from their time in each state. Electric trucks burn none. */
 export function litresUsed(machines: readonly Machine[]): number {
   return machines.reduce((a, m) => {
+    if (m.electric) return a;
     const r = FUEL_RATES[m.kind];
     return a + hoursIn(m, WORKING) * r.working + hoursIn(m, DRIVING) * r.driving + hoursIn(m, IDLING) * r.idling;
   }, 0);
+}
+
+/** kWh the electric trucks used in this run, from their time in each state. */
+export function kwhUsed(machines: readonly Machine[]): number {
+  const r = ELECTRIC_TRUCK_KWH;
+  return machines.reduce((a, m) => (m.electric ? a + hoursIn(m, WORKING) * r.working + hoursIn(m, DRIVING) * r.driving + hoursIn(m, IDLING) * r.idling : a), 0);
 }
 
 export function businessCase(sim: Simulation, a: Assumptions = DEFAULT_ASSUMPTIONS): BusinessCase | null {
@@ -104,23 +123,28 @@ export function businessCase(sim: Simulation, a: Assumptions = DEFAULT_ASSUMPTIO
   const machines = sim.machines.filter((m) => !m.spec.flies && m.kind !== "water" && (m.stats.stateTicks.parked ?? 0) + (m.stats.stateTicks.idle ?? 0) < ticks * 0.9);
   const n = machines.length;
   const litres = litresUsed(machines);
+  const kwh = kwhUsed(machines);
+  // Electricity at the mix this run actually charged at: off-peak, or during a grid peak.
+  const peakShare = sim.metrics.chargedKwh > 0 ? sim.metrics.chargedPeakKwh / sim.metrics.chargedKwh : 0;
+  const kwhPrice = a.electricityPerKwh * (1 + (a.peakPriceFactor - 1) * peakShare);
+  const energyCost = litres * a.dieselPerLitre + kwh * kwhPrice;
+  const co2 = litres * a.co2PerLitre + kwh * a.gridCo2PerKwh;
 
   // Autonomous: one remote operator (shared across fleets) for the mission's duration, the kit per machine-hour.
   const autoLabour = (hours * a.operatorPerHour) / Math.max(1, a.fleetsPerOperator);
   const autoKit = hours * n * a.autonomyPerMachineHour;
-  const autoFuel = litres * a.dieselPerLitre;
-  const col = (label: string, h: number, labour: number, fuel: number, autonomy: number, l: number, people: string): CaseColumn => {
-    const total = labour + fuel + autonomy;
-    return { label, hours: h, labour, fuel, autonomy, total, litres: l, co2kg: l * a.co2PerLitre, perTonne: total / tonnes, co2PerTonne: (l * a.co2PerLitre) / tonnes, people };
+  const col = (label: string, h: number, labour: number, autonomy: number, people: string): CaseColumn => {
+    const total = labour + energyCost + autonomy;
+    return { label, hours: h, labour, fuel: energyCost, autonomy, total, litres, kwh, co2kg: co2, perTonne: total / tonnes, co2PerTonne: co2 / tonnes, people };
   };
-  const autonomous = col("Autonomous (this run)", hours, autoLabour, autoFuel, autoKit, litres, `1 remote operator${a.fleetsPerOperator > 1 ? ` shared by ${a.fleetsPerOperator} fleets` : ""}`);
+  const autonomous = col("Autonomous (this run)", hours, autoLabour, autoKit, `1 remote operator${a.fleetsPerOperator > 1 ? ` shared by ${a.fleetsPerOperator} fleets` : ""}`);
 
   // Manned: the same cycles, but a share of paid time is lost to breaks and changeovers,
   // during which machines stand (engines off). A driver per machine for the whole time.
   const lost = Math.min(0.9, Math.max(0, a.mannedLostShare));
   const mannedHours = hours / (1 - lost);
-  const mannedLitres = litres; // same work, same fuel: no eco-driving credit either way
-  const manned = col("Manned (modelled)", mannedHours, mannedHours * n * a.driverPerHour, mannedLitres * a.dieselPerLitre, 0, mannedLitres, `${n} drivers`);
+  // Same work, same energy: no eco-driving credit either way.
+  const manned = col("Manned (modelled)", mannedHours, mannedHours * n * a.driverPerHour, 0, `${n} drivers`);
 
   const tph = tonnes / hours;
   const autonomousTonnes = tph * a.autonomousHoursPerDay * a.daysPerYear;
@@ -130,6 +154,11 @@ export function businessCase(sim: Simulation, a: Assumptions = DEFAULT_ASSUMPTIO
   const notes = [
     `Measured: ${tonnes.toFixed(0)} t in ${(hours * 60).toFixed(1)} min of mission time with ${n} machines, ${sim.metrics.operatorCalls} hand-overs and ${sim.metrics.estops} e-stops; queueing, waiting and stops are in the time.`,
     `Fuel is estimated from each machine's time working, driving and idling at typical rates for its class (litres per hour), and is the same for both columns.`,
+    ...(kwh > 0
+      ? [
+          `Electric trucks: ${kwh.toFixed(0)} kWh at typical rates per state (${ELECTRIC_TRUCK_KWH.driving} kWh/h driving, regen included), priced at the mix this run charged at: ${Math.round(peakShare * 100)}% during grid peaks at ${a.peakPriceFactor}× the off-peak price.`,
+        ]
+      : []),
     `Manned: the same cycle times, with ${Math.round(lost * 100)}% of paid time lost to breaks, shift changes and walk-arounds.`,
     `The demo site's hauls are a few hundred metres, so cycles are short and tonnes per hour high; the comparison between the columns carries over to a real site, the absolute figures scale with haul length.`,
     `Per year: this run's throughput over ${a.autonomousHoursPerDay} h a day autonomous and ${a.mannedHoursPerDay} h a day manned, ${a.daysPerYear} days. The saving is on the smaller of the two tonnages.`,

@@ -8,7 +8,7 @@ import { CSS2DObject, CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer
 import { type Cell, Terrain, cellKey } from "../sim/grid";
 import type { Simulation } from "../sim/simulation";
 import type { Machine, MachineState } from "../sim/types";
-import { type MachineModel, buildCrusher, buildHeadlights, buildMachineModel, buildPerson, buildWorkshop, setLampsBright } from "./models";
+import { type MachineModel, buildCrusher, buildElectricBadge, buildHeadlights, buildMachineModel, buildPerson, buildWorkshop, setLampsBright } from "./models";
 import { roundedLine, roundedPose } from "./smoothing";
 import { type TerrainView, buildBoulders, createTerrain, elevation } from "./terrain";
 
@@ -82,6 +82,8 @@ interface MachineView {
   groundShadow?: THREE.Mesh;
   /** Lamps and a pool of light on the ground, shown at night (ground machines). */
   headlights?: THREE.Group;
+  /** Battery-electric trucks: green band, and a ring while charging. */
+  electric?: { band: THREE.Mesh; ring: THREE.Mesh };
 }
 
 export interface PickResult {
@@ -387,6 +389,11 @@ export class SceneView {
       headlights.visible = this.sim.night;
       model.root.add(headlights);
     }
+    let electric: MachineView["electric"];
+    if (m.kind === "truck") {
+      electric = buildElectricBadge();
+      model.root.add(electric.band, electric.ring);
+    }
 
     this.machineViews.set(m.id, {
       model,
@@ -399,6 +406,7 @@ export class SceneView {
       shownHeading: m.heading,
       groundShadow,
       headlights,
+      electric,
     });
   }
 
@@ -764,6 +772,16 @@ export class SceneView {
         root.rotation.z = Math.atan2(ahead - behind, 0.8);
       }
       root.rotation.y = -h;
+      if (v.electric) {
+        v.electric.band.visible = m.electric;
+        const charging = m.electric && m.state === "refueling";
+        v.electric.ring.visible = charging;
+        if (charging) {
+          const k = 1 + 0.25 * Math.sin(this.time * 5);
+          v.electric.ring.scale.set(k, k, k);
+          (v.electric.ring.material as THREE.MeshBasicMaterial).opacity = 0.35 + 0.3 * (0.5 + 0.5 * Math.sin(this.time * 5));
+        }
+      }
       v.model.pose(m.art, m.load, m.spec.capacity, this.time, m.speed);
       v.wheelSpin -= m.speed * dt * 10;
       for (const w of v.model.wheels) w.rotation.z = v.wheelSpin;

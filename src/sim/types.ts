@@ -75,7 +75,7 @@ export type Job =
   | { type: "survey"; taskId: string; waypoints: Vec2[]; index: number }
   | { type: "patrol"; waypoints: Vec2[]; index: number }
   | { type: "park"; taskId: string | null; spot: Cell }
-  | { type: "refuel"; phase: "to_bay" | "fueling"; spot: Cell; from: number }
+  | { type: "refuel"; phase: "to_bay" | "fueling"; spot: Cell; from: number; why?: string }
   | { type: "service"; phase: "to_bay" | "servicing"; timer: number; reason: string };
 
 export interface ManualControl {
@@ -135,6 +135,8 @@ export interface Machine {
   manual: ManualControl | null;
   /** Fuel, 0..1 of a full tank. */
   fuel: number;
+  /** Battery-electric: `fuel` is then the battery's state of charge, refilled at the chargers. */
+  electric: boolean;
   /** Hydraulic oil temperature, °C. Normal work keeps it near 70; a fault drives it up. */
   hydTemp: number;
   /** A developing hydraulic fault (until serviced): the oil runs hot. */
@@ -277,6 +279,8 @@ export type Command =
   | { type: "setDust"; level: number }
   /** Rain 0..1 and night: sensors see less, wet roads need longer to stop. */
   | { type: "setWeather"; rain?: number; night?: boolean }
+  /** Switch every truck between diesel and battery-electric. */
+  | { type: "setElectric"; on: boolean }
   | { type: "setComms"; machineId: string; seconds: number }
   /** Fail one of a machine's sensors (null: fixed on the spot). */
   | { type: "sensorFault"; machineId: string; sensor: SensorKind | null }
@@ -325,6 +329,9 @@ export interface Metrics {
   missionTicks: number;
   /** A moving machine passed a person within 7 m (ground truth), without an incident. */
   nearMisses: number;
+  /** Energy put into electric trucks' batteries, kWh: in all, and during grid peaks. */
+  chargedKwh: number;
+  chargedPeakKwh: number;
 }
 
 /** Lidar measures distance in any light but can't tell what a thing is; cameras classify but need light. */

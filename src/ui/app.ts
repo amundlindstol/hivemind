@@ -33,7 +33,7 @@ import { CURVE_STEP, type ForecastResult, type PlanVariant, planVariants, rebuil
 import { CELL_METERS, type Cell } from "../sim/grid";
 import { productivity, TIME_GROUPS } from "../sim/productivity";
 import { describeTask, HYD_FAIL, HYD_PULL, HYD_WATCH, jobTaskId, Simulation } from "../sim/simulation";
-import { DT, type DecisionKind, type DecisionRequest, type EventKind, type Machine, type SimEvent, type TimedCommand, type BlackBoxEntry, type BlackBoxKind } from "../sim/types";
+import { DT, TICK_HZ, type DecisionKind, type DecisionRequest, type EventKind, type Machine, type SimEvent, type TimedCommand, type BlackBoxEntry, type BlackBoxKind } from "../sim/types";
 import { clear, fmtTime, h, renderIf } from "./dom";
 import { runForecasts } from "./forecastPool";
 import { Timeline } from "./timeline";
@@ -153,7 +153,7 @@ function drawReliability(canvas: HTMLCanvasElement, results: CalibrationResult[]
 
 /** Changes when the fleet card's gauges would show something different. */
 function gaugeKey(m: Machine): string {
-  return `${Math.round(m.fuel * 100)}:${Math.round(m.hydTemp)}:${m.fault}:${m.sensorFault}`;
+  return `${Math.round(m.fuel * 100)}:${Math.round(m.hydTemp)}:${m.fault}:${m.sensorFault}:${m.electric}:${m.state === "refueling"}`;
 }
 
 const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
@@ -232,6 +232,7 @@ export class App {
     dustBtn: h("button.dust-btn", { title: "Weather: airborne dust shortens every sensor's reach (key w)" }, "🌫 Clear"),
     rainBtn: h("button.dust-btn", { title: "Rain: wet roads need longer to stop, sensors see less (key g)" }, "🌧 Dry"),
     nightBtn: h("button.dust-btn", { title: "Night: cameras lose reach, headlights on (key k)" }, "☀ Day"),
+    evBtn: h("button.dust-btn", { title: "Battery-electric trucks: they charge at the fuel bay and plan around grid peaks (key v)" }, "⛽ Diesel"),
     waterBtn: h("button.water-btn", { title: "A manned water truck on the main road: the fleet only knows its GPS position (key m)" }, "🚚 Manned truck"),
     driveHud: h("div.drive-hud", { style: { display: "none" } }),
     blastHud: h("div.blast-hud", { style: { display: "none" } }),
@@ -391,12 +392,14 @@ export class App {
     el.dustBtn.addEventListener("click", () => this.cycleDust());
     el.rainBtn.addEventListener("click", () => this.cycleRain());
     el.nightBtn.addEventListener("click", () => this.toggleNight());
+    el.evBtn.addEventListener("click", () => this.toggleElectric());
     el.waterBtn.addEventListener("click", () => this.toggleWater());
     el.toolBtns.append(
       h("button", { title: "Everyone leaves the site", on: { click: () => this.sim.enqueue({ type: "removePeople" }) } }, "Clear people"),
       el.dustBtn,
       el.rainBtn,
       el.nightBtn,
+      el.evBtn,
       el.waterBtn,
     );
     const layerDefs: Array<[keyof SceneView["layers"], string]> = [
@@ -980,6 +983,7 @@ export class App {
       else if (e.key === "w") this.cycleDust();
       else if (e.key === "g") this.cycleRain();
       else if (e.key === "k") this.toggleNight();
+      else if (e.key === "v") this.toggleElectric();
       else if (e.key === "y" && this.view.selected) this.askWhy(this.view.selected);
       else if (e.key === "n") this.skip(60);
     });
@@ -1769,6 +1773,14 @@ export class App {
     this.sim.enqueue({ type: "setWeather", night: !this.sim.night });
   }
 
+  private toggleElectric(): void {
+    if (this.replay) return this.toast("Reset to leave replay mode first.");
+    if (this.challenge) return this.toast("The fleet is fixed during the challenge.");
+    const on = !this.sim.machines.some((m) => m.electric);
+    this.sim.enqueue({ type: "setElectric", on });
+    if (on) this.toast(`Battery-electric trucks. The grid peaks for 3 min in every 10: trucks charge before it, and during it only when they must.`);
+  }
+
   private toggleWater(): void {
     if (this.replay) return this.toast("Reset to leave replay mode first.");
     if (this.challenge) return this.toast("No traffic changes during the challenge.");
@@ -1866,6 +1878,14 @@ export class App {
     const rl = r <= 0 ? "🌧 Dry" : r < 0.6 ? "🌧 Rain" : "🌧 Downpour";
     if (this.el.rainBtn.textContent !== rl) this.el.rainBtn.textContent = rl;
     this.el.rainBtn.classList.toggle("on", r > 0);
+    const electric = this.sim.machines.some((m) => m.electric);
+    const peakIn = Math.ceil(this.sim.ticksToPeak() / TICK_HZ);
+    const peakLeft = Math.ceil(this.sim.ticksLeftInPeak() / TICK_HZ);
+    const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+    const el = electric ? (this.sim.gridPeak() ? `⚡ Grid peak · ${mmss(peakLeft)} left` : `⚡ Electric · peak in ${mmss(peakIn)}`) : "⛽ Diesel";
+    if (this.el.evBtn.textContent !== el) this.el.evBtn.textContent = el;
+    this.el.evBtn.classList.toggle("on", electric);
+    this.el.evBtn.classList.toggle("peak", electric && this.sim.gridPeak());
     const nl = this.sim.night ? "🌙 Night" : "☀ Day";
     if (this.el.nightBtn.textContent !== nl) this.el.nightBtn.textContent = nl;
     this.el.nightBtn.classList.toggle("on", this.sim.night);
@@ -2038,7 +2058,7 @@ export class App {
         "div.top",
         h("span.id", m.id),
         h("span.kind", kind),
-        h("span.state", { style: { color, background: `${color}22` } }, STATE_LABEL[m.state] ?? m.state),
+        h("span.state", { style: { color, background: `${color}22` } }, m.electric && m.state === "refueling" ? "charging" : (STATE_LABEL[m.state] ?? m.state)),
       ),
       h("div.thought", m.thought),
     );
@@ -2048,7 +2068,9 @@ export class App {
       card.append(
         h(
           "div.gauges",
-          h(`span${low}`, { title: "Fuel. Below a reserve plus one typical job, the machine takes no new work and refuels." }, `⛽ ${Math.round(m.fuel * 100)}%`),
+          m.electric
+            ? h(`span${m.fuel < 0.3 ? ".warm" : ""}`, { title: "Battery. Below 30% (16% during a grid peak) the truck takes no new work and charges; before a peak it tops up while power is cheap." }, `${m.job?.type === "refuel" && m.state === "refueling" ? "⚡" : "🔋"} ${Math.round(m.fuel * 100)}%`)
+            : h(`span${low}`, { title: "Fuel. Below a reserve plus one typical job, the machine takes no new work and refuels." }, `⛽ ${Math.round(m.fuel * 100)}%`),
           h(`span${hot}`, { title: `Hydraulic oil temperature. Normal ≈ 70 °C; no new work from ${HYD_WATCH}, off to the workshop at ${HYD_PULL}, fails at ${HYD_FAIL}.` }, `🌡 ${m.hydTemp.toFixed(0)} °C${m.hydTemp >= HYD_WATCH ? " ↑" : ""}`),
           m.sensorFault ? h("span.hot", { title: "A failed sensor: the machine drives cautiously until the workshop replaces it." }, `👁 ${m.sensorFault} out${this.sim.escortOf === m.id ? " · drone escort" : ""}`) : null,
         ),
@@ -2338,6 +2360,9 @@ export class App {
         field("autonomousHoursPerDay", "Autonomous hours", 1, "h/day"),
         field("daysPerYear", "Days", 1, "per year"),
         field("co2PerLitre", "CO₂", 0.01, "kg/L"),
+        field("electricityPerKwh", "Electricity", 0.01, `${a.currency}/kWh off-peak`),
+        field("peakPriceFactor", "Peak price", 0.5, "× off-peak"),
+        field("gridCo2PerKwh", "Grid CO₂", 0.01, "kg/kWh"),
       ),
       h("button.btn.small", { on: { click: () => ((this.bcAssumptions = { ...DEFAULT_ASSUMPTIONS }), localStorage.removeItem("hivemind.assumptions"), ((this.el.tabBody as HTMLElement & { _key?: string })._key = ""), this.refreshTab()) } }, "Reset to defaults"),
     );
@@ -2371,14 +2396,14 @@ export class App {
         h("div", h("div.big", `${money(bc.yearly.savingPerYear)}`), h("div.small.muted", "a year at these hours")),
       ),
       h("div.bc-bars", ...cols.map((c) => h("div.bc-barrow", h("span.small", c.label), bar(c)))),
-      h("div.small.muted", "Bars: cost per tonne. Blue labour, yellow fuel, green autonomy kit."),
+      h("div.small.muted", "Bars: cost per tonne. Blue labour, yellow energy (diesel or electricity), green autonomy kit."),
       h(
         "table.grid.bc-table",
         h("tr", h("th", ""), ...cols.map((c) => h("th", c.label))),
         row("People", (c) => c.people),
         row("Hours for this work", (c) => `${(c.hours * 60).toFixed(1)} min`),
         row("Labour", (c) => money(c.labour)),
-        row("Fuel", (c) => `${money(c.fuel)} (${c.litres.toFixed(0)} L)`),
+        row("Energy", (c) => `${money(c.fuel)} (${[c.litres > 0 && `${c.litres.toFixed(0)} L`, c.kwh > 0 && `${c.kwh.toFixed(0)} kWh`].filter(Boolean).join(" + ") || "0 L"})`),
         row("Autonomy kit", (c) => money(c.autonomy)),
         row("Total", (c) => money(c.total), ".total"),
         row("Per tonne", (c) => `${money(c.perTonne)}/t`, ".total"),
@@ -2622,7 +2647,7 @@ export class App {
       h("p", h("b", "Two speeds of thinking. "), "The mission planner (System 2) is an LLM that outputs a typed task graph via structured outputs. A strict schema plus a semantic validator (routes, capacities, materials, dependencies) rejects bad plans and feeds the errors back for repair. Per-machine decisions (System 1) are small typed questions answered by a rule engine, Claude, or a dedicated decision model like Jev, each with a confidence. Below a threshold the question goes to a remote operator."),
       h("p", h("b", "No AI in the control loop. "), "Work is allocated by a contract-net auction, paths by A* on the fleet's shared map, traffic by cell reservations and one-lane corridor locks with deadlock breaking. A deterministic safety layer stops machines near perceived people and always overrides."),
       h("p", h("b", "Honest perception. "), "Machines never read ground truth for dynamic things. Sensors have range, field of view, occlusion, noise, misclassification and ghosts; detections from every machine (and the drone) are fused into shared tracks. The machine's-eye view (E) shows one machine's raw detections next to the truth; the fleet's-belief view (B) shows the whole map as the fleet knows it."),
-      h("p", h("b", "Degrading safely. "), "Dust, rain and darkness shorten sensor reach, and wet roads lengthen the stop zone, so machines slow to stop within what they can still see. A machine with a failed lidar or camera drives in cautious mode to the workshop, with the drone flying ahead of it to watch the road: the drone's view goes on the shared map, and the safety layer reads that map. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."),
+      h("p", h("b", "Degrading safely. "), "Dust, rain and darkness shorten sensor reach, and wet roads lengthen the stop zone, so machines slow to stop within what they can still see. Battery-electric trucks plan their charging around grid peaks: they top up before one, and during one work down to a smaller reserve. A machine with a failed lidar or camera drives in cautious mode to the workshop, with the drone flying ahead of it to watch the road: the drone's view goes on the shared map, and the safety layer reads that map. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."),
       h("p", h("b", "Business case. "), "The same work costed two ways: autonomous, as measured in this run (one remote operator, the kit per machine-hour), and manned (a driver per machine, with part of the shift lost to breaks and changeovers). Fuel is estimated from each machine's time working, driving and idling. Every assumption is editable on the tab."),
       h("p", h("b", "Black box. "), "Every emergency stop, incident and near miss saves a snapshot of what that machine knew and did, including people within sensor range that no sensor had picked up. A clip rewinds the run to 15 s before and replays it through the machine's eye; since the snapshot is part of the deterministic state, the replay reaches the same entry."),
       h("p", h("b", "Rounded turns. "), "Machines drive cell centre to cell centre, which is what safety, reservations and replays use. On screen, each corner of a path is drawn as a short curve and the machine points along it, so turns look like a vehicle's, not a pivot; the drawn position is never more than about a quarter of a cell from the simulated one."),

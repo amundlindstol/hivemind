@@ -169,6 +169,15 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
   noisier, so the fleet slows down to always stop within what it can see. Clear,
   dusty (40%) or heavy (80%); the map hazes over, sensor cones shrink and the
   machine's eye fogs out at its reduced reach.
+- **⚡ Electric** (key `v`): every truck becomes battery-electric (500 kWh packs).
+  The battery drains fastest climbing out of the pit loaded and recharges on the way
+  back down (regenerative braking); the two chargers by the fuel bay share the site's
+  grid connection. The grid peaks for 3 minutes in every 10: power costs 3× and the
+  chargers get less of the connection. So the fleet plans around it: idle trucks top
+  up ahead of a peak if they can get to a charger in time, during a peak a truck
+  works down to a 16% reserve instead of 30%, and one already charging stops at 50%.
+  The button counts down to the next peak; the business case prices kWh at the mix
+  the run actually charged at.
 - **🌧 Rain** (key `g`) and **🌙 Night** (key `k`): rain blurs the sensors, adds false
   returns and makes roads slippery, so the stop zone grows (11 m dry, up to 14 m in
   a downpour) and top speed drops. At night the cameras lose a fifth of their reach
@@ -265,7 +274,7 @@ tests/           vitest: determinism, safety, recovery, planning, validation, se
 
 ```bash
 npm test                     # unit + scenario tests
-npm run fuzz -- 60           # 60 seeds of random people, debris, breakdowns, dust, rain, night, radio loss, sensor faults, blasts, faults, takeovers and mission changes
+npm run fuzz -- 60           # 60 seeds of random people, debris, breakdowns, dust, rain, night, electric trucks, radio loss, sensor faults, blasts, faults, takeovers and mission changes
 FUZZ_SITE=mine npm run fuzz -- 60   # the same on the open-cut mine
 npm run showcase:headless    # the showcase script without a browser
 npm run eval                 # compare decision engines on labelled cases

@@ -89,6 +89,37 @@ export interface ClearTargetState {
   dynamic: boolean;
 }
 
+/**
+ * Battery-electric haulers. Charge and drain are in battery fractions per tick, at the same
+ * game speed as the diesel tanks; kWh figures scale them to a real pack for the business case.
+ */
+export const EV = {
+  packKwh: 500,
+  /** Drain per tick at full speed, flat, empty (diesel trucks: 1e-4). */
+  drain: 1.5e-4,
+  /** Share of the driving energy won back going down a ramp. */
+  regen: 0.6,
+  /** Charge per tick from one charger at full power (25 s from empty). */
+  chargeRate: 0.004,
+  chargerKw: 600,
+  /** The site connection, in full-power chargers: off-peak and during a peak. */
+  connection: 1.5,
+  peakConnection: 0.6,
+  /** Grid peak: ticks 3000..4800 of every 6000 (minutes 5 to 8 of every 10). */
+  period: 6000,
+  peakStart: 3000,
+  peakTicks: 1800,
+  peakPriceFactor: 3,
+  reserve: 0.3,
+  peakReserve: 0.16,
+  /** Ahead of a peak, idle trucks below this charge up. */
+  prePeakTicks: 1500,
+  prePeakBelow: 0.7,
+  /** During a peak, a truck already charging stops once it has this much. */
+  stopAtPeakAbove: 0.5,
+  full: 0.97,
+};
+
 export const SAFETY = {
   stopDistance: 2.2,
   slowDistance: 5,
@@ -130,7 +161,7 @@ export class Simulation {
   readonly journal: SimEvent[] = [];
   /** Tick of the oldest event the journal still holds (0 if nothing was dropped). */
   journalFrom = 0;
-  readonly metrics: Metrics = { tonnesDelivered: 0, incidents: 0, estops: 0, decisions: 0, operatorCalls: 0, replans: 0, missionTicks: 0, nearMisses: 0 };
+  readonly metrics: Metrics = { tonnesDelivered: 0, incidents: 0, estops: 0, decisions: 0, operatorCalls: 0, replans: 0, missionTicks: 0, nearMisses: 0, chargedKwh: 0, chargedPeakKwh: 0 };
   /** Flight recorder: a snapshot at every e-stop, incident and near miss (newest last, capped). */
   readonly blackbox: BlackBoxEntry[] = [];
   private blackboxSerial = 0;
@@ -272,6 +303,9 @@ export class Simulation {
         break;
       case "sensorFault":
         this.setSensorFault(c.machineId, c.sensor);
+        break;
+      case "setElectric":
+        this.setElectric(c.on);
         break;
       case "setWeather":
         this.setWeather(c.rain, c.night);
@@ -2581,13 +2615,74 @@ export class Simulation {
   /** Fuel the machine needs in hand before it takes another job: a reserve plus one typical job. */
   private needsFuel(m: Machine): boolean {
     if (m.spec.flies || m.kind === "water") return false;
+    // Charging takes longer than filling a tank, so an electric truck keeps a bigger reserve,
+    // except during a grid peak, when it works down to the minimum rather than charge at peak price.
+    // A peak less than a minute away counts too: it would arrive at the charger in it.
+    if (m.electric) return m.fuel < (this.gridPeak() || this.ticksToPeak() < 60 * TICK_HZ ? EV.peakReserve : EV.reserve);
     return m.fuel < (m.kind === "truck" ? 0.25 : 0.2);
+  }
+
+  // -------------------------------------------------------------- electric
+
+  /** The site's grid peak: power costs more and the connection is capped. Repeats every 10 min. */
+  gridPeak(tick = this.tick): boolean {
+    return tick % EV.period >= EV.peakStart && tick % EV.period < EV.peakStart + EV.peakTicks;
+  }
+
+  /** Ticks until the next peak starts (0 during one). */
+  ticksToPeak(tick = this.tick): number {
+    if (this.gridPeak(tick)) return 0;
+    const t = tick % EV.period;
+    return t < EV.peakStart ? EV.peakStart - t : EV.period - t + EV.peakStart;
+  }
+
+  /** Ticks until the current peak ends (0 outside one). */
+  ticksLeftInPeak(tick = this.tick): number {
+    return this.gridPeak(tick) ? EV.peakStart + EV.peakTicks - (tick % EV.period) : 0;
+  }
+
+  private setElectric(on: boolean): void {
+    const trucks = this.machines.filter((m) => m.kind === "truck");
+    if (trucks.every((m) => m.electric === on)) return;
+    for (const m of trucks) m.electric = on;
+    this.log(
+      "info",
+      on
+        ? `Trucks switched to battery-electric: ${EV.packKwh} kWh packs charged at the ${this.site.fuelBay.length} chargers by the fuel bay, regenerative braking on the way down into the pit. Grid peak for ${EV.peakTicks / 600} min in every ${EV.period / 600}: power costs ${EV.peakPriceFactor}× and the chargers share less of the connection.`
+        : "Trucks back on diesel.",
+    );
+  }
+
+  /** Worth going to charge before the peak: it can get there with at least 30 s of cheap power left. */
+  private canChargeBeforePeak(m: Machine): boolean {
+    const spot = this.chooseFuelSpot(m);
+    const etaTicks = ((this.cost(m.cell, spot) * CELL_METERS) / m.spec.speed) * TICK_HZ * 1.5;
+    return etaTicks + 30 * TICK_HZ <= this.ticksToPeak();
+  }
+
+  /** +1 climbing a ramp, -1 going down one, 0 on the flat. */
+  private rampDirection(m: Machine): number {
+    if (Math.abs(m.speed) < 0.01) return 0;
+    for (const r of this.site.look.ramps) {
+      if (m.pos.x < r.x0 || m.pos.x > r.x1 || m.pos.y < r.y0 || m.pos.y > r.y1) continue;
+      const along = (r.axis === "y" ? Math.sin(m.heading) : Math.cos(m.heading)) * m.speed;
+      return along > 0.01 ? 1 : along < -0.01 ? -1 : 0;
+    }
+    return 0;
   }
 
   /** Takes no new work: low fuel, or oil running hot. */
   needsUpkeep(m: Machine): boolean {
     if (m.spec.flies || m.kind === "water") return false;
-    return m.job?.type === "refuel" || m.job?.type === "service" || this.needsFuel(m) || m.hydTemp >= HYD_WATCH;
+    // A bay it can't reach is no reason to stand idle: it keeps working (an excavator may be the
+    // one that has to clear the way to it).
+    return m.job?.type === "refuel" || m.job?.type === "service" || (this.needsFuel(m) && this.canReachBay(m, "fuel")) || (m.hydTemp >= HYD_WATCH && this.canReachBay(m, "service"));
+  }
+
+  /** Whether the fleet's map has a route from `m` to its fuel bay (or charger) or the workshop. */
+  private canReachBay(m: Machine, bay: "fuel" | "service"): boolean {
+    const to = bay === "fuel" ? this.chooseFuelSpot(m) : this.site.serviceBay;
+    return Number.isFinite(this.cost(m.cell, to));
   }
 
   /** Burn fuel and move the oil temperature toward what the machine is doing. */
@@ -2597,9 +2692,15 @@ export class Simulation {
     const moving = Math.abs(m.speed) > 0.01;
     const working = m.state === "loading" || m.state === "digging" || m.state === "dumping" || (m.job?.type === "serve" && m.job.phase === "working" && m.state !== "waiting_load");
     const parked = m.state === "parked" || m.state === "servicing" || m.state === "refueling";
-    const rate = { truck: 1e-4, loader: 1.2e-4, excavator: 1.1e-4, drone: 0, water: 0 }[m.kind];
-    const burn = parked ? 0 : moving ? rate * (0.4 + 0.6 * Math.min(1, Math.abs(m.speed) / top)) * (m.load ? 1.4 : 1) : working ? rate * 0.8 : rate * 0.15;
-    m.fuel = Math.max(0.02, m.fuel - burn);
+    const rate = m.electric ? EV.drain : { truck: 1e-4, loader: 1.2e-4, excavator: 1.1e-4, drone: 0, water: 0 }[m.kind];
+    let burn = parked ? 0 : moving ? rate * (0.4 + 0.6 * Math.min(1, Math.abs(m.speed) / top)) * (m.load ? 1.4 : 1) : working ? rate * 0.8 : rate * 0.15;
+    if (m.electric && moving) {
+      // Climbing out of the pit loaded takes the most; rolling down, the motors brake and recharge.
+      const dir = this.rampDirection(m);
+      if (dir > 0) burn *= 2.2;
+      else if (dir < 0) burn = -burn * EV.regen;
+    }
+    m.fuel = Math.max(0.02, Math.min(1, m.fuel - burn));
     let target = parked ? 40 : working ? 72 : moving ? 62 + (m.load ? 8 : 0) : 50;
     if (m.fault) target += 55;
     // On its way to the workshop it is driven gently, empty: the oil stops climbing.
@@ -2625,7 +2726,7 @@ export class Simulation {
       if (m.job?.type === "refuel" || m.job?.type === "service") continue;
       const free = !m.job || m.job.type === "park";
       // A failed sensor: finish the haul trip under way (it's cautious anyway), then the workshop.
-      if (m.sensorFault && (free || m.job?.type === "serve" || m.job?.type === "clear")) {
+      if (m.sensorFault && (free || m.job?.type === "serve" || m.job?.type === "clear") && this.canReachBay(m, "service")) {
         const reason = `${m.sensorFault} replacement`;
         if (m.job) this.abortJob(m, `${m.sensorFault} failed`);
         m.job = { type: "service", phase: "to_bay", timer: 0, reason };
@@ -2637,7 +2738,7 @@ export class Simulation {
       const relief =
         m.job?.type === "serve" &&
         this.machines.some((o) => o !== m && o.kind === "loader" && this.isAvailable(o) && Number.isFinite(this.cost(o.cell, (m.job as { spot: Cell }).spot)));
-      if (m.hydTemp >= HYD_PULL || (m.hydTemp >= HYD_WATCH && (free || relief))) {
+      if ((m.hydTemp >= HYD_PULL || (m.hydTemp >= HYD_WATCH && (free || relief))) && this.canReachBay(m, "service")) {
         const eta = this.secondsToFailure(m);
         const reason = `hydraulic oil at ${m.hydTemp.toFixed(0)} °C and rising`;
         if (m.job) this.abortJob(m, reason);
@@ -2646,13 +2747,23 @@ export class Simulation {
         this.log("warning", `${m.id}: ${reason}${eta !== null ? `, failure predicted in ~${Math.round(eta)} s` : ""}. Taken off work and sent to the workshop.`, m.id);
         continue;
       }
+      // Ahead of a grid peak, an electric truck with no job tops up while power is cheap.
+      if (m.electric && free && !this.gridPeak() && this.ticksToPeak() <= EV.prePeakTicks && m.fuel < EV.prePeakBelow && this.canChargeBeforePeak(m)) {
+        const spot = this.chooseFuelSpot(m);
+        m.job = { type: "refuel", phase: "to_bay", spot, from: m.fuel, why: "ahead of the grid peak" };
+        m.thought = `Battery at ${Math.round(m.fuel * 100)}% and the grid peak starts in ${Math.ceil(this.ticksToPeak() / TICK_HZ)} s: charging now while power is cheap.`;
+        this.log("auction", `${m.id} charges ahead of the grid peak (${Math.round(m.fuel * 100)}%).`, m.id);
+        continue;
+      }
       const lowWorking = (m.job?.type === "serve" || m.job?.type === "clear") && m.fuel < 0.1;
-      if ((free && this.needsFuel(m)) || lowWorking) {
+      if (((free && this.needsFuel(m)) || lowWorking) && this.canReachBay(m, "fuel")) {
         if (m.job) this.abortJob(m, "low on fuel");
         const spot = this.chooseFuelSpot(m);
         m.job = { type: "refuel", phase: "to_bay", spot, from: m.fuel };
-        m.thought = `Fuel at ${Math.round(m.fuel * 100)}%: not enough for another full job and a reserve. Refuelling first.`;
-        this.log("auction", `${m.id} goes to refuel (${Math.round(m.fuel * 100)}%); it takes no new work until it's done.`, m.id);
+        m.thought = m.electric
+          ? `Battery at ${Math.round(m.fuel * 100)}%: not enough for another full trip and a reserve. Charging first.`
+          : `Fuel at ${Math.round(m.fuel * 100)}%: not enough for another full job and a reserve. Refuelling first.`;
+        this.log("auction", `${m.id} goes to ${m.electric ? "charge" : "refuel"} (${Math.round(m.fuel * 100)}%); it takes no new work until it's done.`, m.id);
       }
     }
   }
@@ -2665,7 +2776,15 @@ export class Simulation {
   }
 
   private runRefuel(m: Machine, job: Extract<Job, { type: "refuel" }>): boolean {
+    if (job.phase === "to_bay" && this.tick % 10 === 0 && !this.canReachBay(m, "fuel")) return this.bayCutOff(m, "fuel");
     if (job.phase === "to_bay") {
+      // Set off to charge ahead of a peak but didn't make it: not worth peak power, back to work.
+      if (m.electric && job.why && this.gridPeak() && m.fuel >= EV.peakReserve) {
+        this.log("auction", `${m.id}: the grid peak started before it reached the charger. Back to work at ${Math.round(m.fuel * 100)}%; it charges after the peak.`, m.id);
+        m.job = null;
+        m.thought = `Too late to charge before the peak: working on ${Math.round(m.fuel * 100)}% until it's over.`;
+        return true;
+      }
       const r = this.drive(m, job.spot);
       if (r === "arrived") {
         job.phase = "fueling";
@@ -2675,6 +2794,7 @@ export class Simulation {
     }
     m.state = "refueling";
     this.brake(m);
+    if (m.electric) return this.charge(m, job);
     m.fuel = Math.min(1, m.fuel + 0.005);
     if (m.fuel >= 1) {
       this.log("info", `${m.id} refuelled: ${Math.round(job.from * 100)}% → 100%. Back in the auction.`, m.id);
@@ -2684,7 +2804,41 @@ export class Simulation {
     return true;
   }
 
+  /** The way to the bay is blocked (debris, a blast zone): drop the trip and go back to work until it opens. */
+  private bayCutOff(m: Machine, bay: "fuel" | "service"): boolean {
+    const what = bay === "service" ? "the workshop" : m.electric ? "the chargers" : "the fuel bay";
+    this.log("warning", `${m.id}: no route to ${what} on the fleet's map. Back to work until it's cleared.`, m.id);
+    m.job = null;
+    m.thought = `No route to ${what}: working on until the way is clear.`;
+    return true;
+  }
+
+  /** One tick at a charger. Chargers share the site's grid connection, which is capped during a peak. */
+  private charge(m: Machine, job: Extract<Job, { type: "refuel" }>): boolean {
+    const peak = this.gridPeak();
+    if (peak && m.fuel >= EV.stopAtPeakAbove) {
+      this.log("auction", `${m.id} stops charging for the grid peak at ${Math.round(m.fuel * 100)}% (from ${Math.round(job.from * 100)}%). Back in the auction.`, m.id);
+      m.job = null;
+      m.thought = `Grid peak: stopped charging at ${Math.round(m.fuel * 100)}%, enough to keep working until it's over.`;
+      return true;
+    }
+    const charging = this.machines.filter((o) => o.electric && o.job?.type === "refuel" && o.job.phase === "fueling").length;
+    const share = Math.min(1, (peak ? EV.peakConnection : EV.connection) / Math.max(1, charging));
+    const add = Math.min(1 - m.fuel, EV.chargeRate * share);
+    m.fuel += add;
+    this.metrics.chargedKwh += add * EV.packKwh;
+    if (peak) this.metrics.chargedPeakKwh += add * EV.packKwh;
+    m.thought = `Charging at ${Math.round(EV.chargerKw * share)} kW${share < 1 ? ` (${charging} trucks share the connection${peak ? ", capped for the grid peak" : ""})` : ""}: ${Math.round(m.fuel * 100)}%.`;
+    if (m.fuel >= EV.full) {
+      this.log("info", `${m.id} charged: ${Math.round(job.from * 100)}% → ${Math.round(m.fuel * 100)}%${job.why ? ` (${job.why})` : ""}. Back in the auction.`, m.id);
+      m.job = null;
+      m.thought = "Battery charged; ready for work.";
+    }
+    return true;
+  }
+
   private runService(m: Machine, job: Extract<Job, { type: "service" }>): boolean {
+    if (job.phase === "to_bay" && this.tick % 10 === 0 && !this.canReachBay(m, "service")) return this.bayCutOff(m, "service");
     if (job.phase === "to_bay") {
       const r = this.drive(m, this.site.serviceBay);
       if (r === "arrived") {
