@@ -21,7 +21,8 @@ export type MachineState =
   | "estop"
   | "awaiting_decision"
   | "awaiting_operator"
-  | "broken";
+  | "broken"
+  | "nolink";
 
 export interface MachineSpec {
   kind: MachineKind;
@@ -103,6 +104,8 @@ export interface Machine {
   estopTicks: number;
   /** Distance to the nearest return from the 360° proximity sensor (Infinity = nothing). */
   proximity: number;
+  /** Radio link to the site controller lost: until which tick, and the cell it stops in. */
+  commsLost: { until: number; stop: Cell } | null;
   clearTicks: number;
   waitTicks: number;
   idleTicks: number;
@@ -238,7 +241,8 @@ export type Command =
   | { type: "breakMachine"; machineId: string }
   | { type: "repairMachine"; machineId: string }
   /** Airborne dust, 0 (clear) to 1 (heavy): shortens sensor range; the fleet slows to match. */
-  | { type: "setDust"; level: number };
+  | { type: "setDust"; level: number }
+  | { type: "setComms"; machineId: string; seconds: number };
 
 export interface TimedCommand {
   tick: number;

@@ -49,6 +49,7 @@ export const STATE_COLORS: Record<MachineState, number> = {
   awaiting_decision: 0xb38cff,
   awaiting_operator: 0xff5fd2,
   broken: 0xff4d4f,
+  nolink: 0xff9f43,
 };
 
 const MACHINE_COLORS: Record<string, number> = {

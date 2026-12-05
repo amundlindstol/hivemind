@@ -137,3 +137,47 @@ front of moving trucks the fleet had 0 incidents.
   point is that it's safe? Without it you could create unavoidable collisions,
   which says nothing about the autonomy.
 
+## 13. Dust: how much slower?
+
+With dust, each machine's sensor reach shrinks (ground machines lose up to 60%, the
+drone 30%) and it drives at the speed that still lets it stop within what it can
+see: `(reach − stop distance) / (full range − stop distance)`, never below 25%.
+Heavy dust (80%) means trucks at about 30% speed, so a haul takes roughly twice as long.
+
+- **Default:** that rule. It's simple to explain ("never outrun your sensors").
+- **Question:** real sites often stop hauling in heavy dust instead. Should 80%+
+  dust park the fleet, with an operator override?
+
+## 14. Proximity ring
+
+Ground machines now have a short (8 m), 360°, can't-classify proximity sensor. The
+fuzz found two incidents where a truck resumed after a person walked into its
+camera's blind spot; the ring closes that. It never feeds the shared map.
+
+- **Default:** keep it. Real haulers carry radar or ultrasonic rings for this reason.
+- **Question:** none, unless you'd rather show the blind-spot problem as a known
+  limitation.
+
+## 15. Radio loss behaviour
+
+A machine without a link finishes the one cell it already holds and stops; its job
+returns to the auction, its scans don't reach the shared map, other machines plan
+around it, and it rejoins when the link returns. The drone hovers in place. The
+📡 tool cuts the link for 30 s; it isn't part of the challenge budget.
+
+- **Default:** as above.
+- **Questions:** should a long outage (say 2 min) escalate to the operator, as a
+  real fleet would send someone out? And should 📡 be a challenge sabotage?
+
+## 16. "Why?" uses the decision model
+
+With an API key, "Why?" sends the machine's facts (strings read off its state, no
+ground truth) to the decision model (Haiku) and asks for 2–4 sentences that cite the
+facts used. It's rate-limited like the other endpoints. Without a key the template
+answer is shown.
+
+- **Default:** template first (instant), then Claude's answer replaces it when it
+  arrives, with the cited facts highlighted.
+- **Question:** keep the template as the default even with a key, and make Claude an
+  explicit "ask Claude" click, to save cost on a public demo?
+

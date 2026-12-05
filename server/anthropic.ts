@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { PlanRequest } from "../src/ai/brief";
 import { DECISION_SYSTEM_PROMPT, makeLlmPlanSchema, plannerSystemPrompt, plannerUserMessage } from "../src/ai/plannerPrompt";
 import { config, costUsd } from "./config";
-import type { DecideRequest } from "./schemas";
+import type { DecideRequest, ExplainRequest } from "./schemas";
 
 let client: Anthropic | null = null;
 const getClient = () => (client ??= new Anthropic({ apiKey: config.anthropicKey, maxRetries: 1, timeout: 30_000 }));
@@ -86,6 +86,40 @@ export async function decideWithClaude(req: DecideRequest): Promise<{ choice: st
       choice: out.choice,
       confidence: Math.max(0, Math.min(1, out.confidence)),
       rationale: out.rationale.slice(0, 240),
+      usage: usage(config.decisionModel, res.usage, started),
+    };
+  } catch (e) {
+    if (e instanceof UpstreamError) throw e;
+    mapError(e);
+  }
+}
+
+const EXPLAIN_SYSTEM_PROMPT = `You explain why one machine in an autonomous quarry fleet is doing what it is doing, to a visitor watching a live demo.
+Use ONLY the numbered facts you are given; they are read from the simulation's state. Do not add causes, numbers or plans that are not in them.
+Lead with the deciding reason, in plain words, then at most two supporting points. Two to four short sentences, no lists, no jargon like "tick" or "reservation" unless you explain it.
+If the facts don't explain it, say what is known and that the rest isn't visible.
+In "cites", list the numbers of the facts your answer relies on.`;
+
+export async function explainWithClaude(req: ExplainRequest): Promise<{ answer: string; cites: number[]; usage: Usage }> {
+  const started = Date.now();
+  const schema = z.object({
+    answer: z.string().describe("2-4 short sentences"),
+    cites: z.array(z.number().int()).describe("numbers of the facts used"),
+  });
+  const facts = req.facts.map((f, i) => `[${i}] ${f}`).join("\n");
+  try {
+    const res = await getClient().messages.parse({
+      model: config.decisionModel,
+      max_tokens: 2000,
+      system: EXPLAIN_SYSTEM_PROMPT,
+      messages: [{ role: "user", content: `Why is ${req.machineId} doing what it is doing?\n\nFacts:\n${facts}` }],
+      output_config: { format: zodOutputFormat(schema), effort: "low" },
+    });
+    if (res.stop_reason === "refusal" || !res.parsed_output) throw new UpstreamError("No explanation returned.", 502);
+    const out = res.parsed_output;
+    return {
+      answer: out.answer.slice(0, 800),
+      cites: [...new Set(out.cites.filter((i) => i >= 0 && i < req.facts.length))],
       usage: usage(config.decisionModel, res.usage, started),
     };
   } catch (e) {

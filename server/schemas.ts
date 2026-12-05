@@ -9,3 +9,9 @@ export const DecideRequestSchema = z.object({
   context: z.record(z.string().max(40), z.union([z.number(), z.string().max(80), z.boolean()])).refine((o) => Object.keys(o).length <= 24),
 });
 export type DecideRequest = z.infer<typeof DecideRequestSchema>;
+
+export const ExplainRequestSchema = z.object({
+  machineId: z.string().max(12),
+  facts: z.array(z.string().max(500)).min(1).max(24),
+});
+export type ExplainRequest = z.infer<typeof ExplainRequestSchema>;

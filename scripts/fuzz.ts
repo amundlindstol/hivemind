@@ -69,6 +69,13 @@ for (let seed = 1; seed <= n; seed++) {
       sim.enqueue({ type: "setDust", level });
       events.push(`dust ${level}@${t}`);
     }
+    // FUZZ_NO_COMMS=1 likewise for radio loss.
+    if (!process.env.FUZZ_NO_COMMS && r.chance(0.008)) {
+      const m = r.pick(sim.machines);
+      const secs = r.int(5, 90);
+      sim.enqueue({ type: "setComms", machineId: m.id, seconds: secs });
+      events.push(`radio ${m.id} ${secs}s@${t}`);
+    }
     for (const [tt, id] of setTimeoutTick) if (tt === t) sim.enqueue({ type: "repairMachine", machineId: id });
     if (t === 9000) sim.enqueue({ type: "removePeople" });
     runHeadless(sim, 50, { operatorDelayTicks: 60 });
@@ -87,6 +94,7 @@ for (let seed = 1; seed <= n; seed++) {
   if (!done && only !== null) {
     console.log("piles", sim.piles.map((p) => `${p.def.id}:${p.tonnes.toFixed(1)}`).join(" "), "dust", sim.dust, "inFlight", sim.tasks.map((t) => `${t.spec.id}:${t.inFlight}`).join(" "), "loads", sim.machines.map((m) => `${m.id}:${m.load?.tonnes ?? 0}`).join(" "));
     console.log(sim.events.slice(-30).map((e) => `   ${e.tick} ${e.kind} ${e.text}`).join("\n"));
+    console.log("   X1 job", JSON.stringify(sim.machine("X1")?.job), "goal", JSON.stringify(sim.machine("X1")?.goal), "debris", JSON.stringify(sim.clearTargets.map((c) => [c.def.id, c.cleared, c.def.cells, (c.def as any).workSpot])));
     for (const m of sim.machines) console.log(`   held ${m.id}: ${[...sim.traffic.heldBy(m.id)].map((k) => `${k % 4096},${Math.floor(k / 4096)}`).join(" ")} path=${m.path.slice(m.pathIndex, m.pathIndex + 4).map((c) => `${c.x},${c.y}`).join(" ")}`);
   }
   if (!done) {

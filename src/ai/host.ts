@@ -15,6 +15,7 @@ import type { Simulation } from "../sim/simulation";
 import type { DecisionRequest, ProviderName } from "../sim/types";
 import { buildBrief } from "./brief";
 import { type Decision, describeDecisionKind } from "./decisions";
+import { type Explanation, explainOffline } from "./explain";
 import { planOffline } from "./offlinePlanner";
 import { decideByRules } from "./providers/rules";
 import { type MissionPlan, makePlanSchema } from "./schema";
@@ -183,6 +184,32 @@ export class AiHost {
       type: "resolveDecision",
       result: { requestId: req.id, choice, confidence: 1, rationale: "Remote operator decision.", provider: "operator", latencyMs: 0 },
     });
+  }
+
+  // ------------------------------------------------------------------- why
+
+  /**
+   * "Why is this machine doing that?" The template answer is immediate; if Claude is
+   * available it rephrases from the same facts (citing them), else the template stands.
+   * `onUpdate` gets the template first, then the LLM answer if one arrives.
+   */
+  async explain(machineId: string, onUpdate: (e: Explanation & { note?: string; costUsd?: number }) => void): Promise<void> {
+    const base = explainOffline(this.sim, machineId);
+    onUpdate(base);
+    if (!this.health?.claude) return;
+    try {
+      const r = await fetch(`${this.apiBase}/explain`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ machineId, facts: base.facts.map((f) => f.text.slice(0, 500)).slice(0, 24) }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const body = (await r.json()) as { answer?: string; cites?: number[]; usage?: UsageInfo; error?: string };
+      if (!r.ok || !body.answer) throw new Error(body.error ?? `HTTP ${r.status}`);
+      onUpdate({ ...base, answer: body.answer, cites: body.cites ?? [], source: "llm", costUsd: body.usage?.costUsd ?? 0 });
+    } catch (e) {
+      onUpdate({ ...base, note: `Claude unavailable (${e instanceof Error ? e.message : String(e)}); template answer.` });
+    }
   }
 
   // --------------------------------------------------------------- planner

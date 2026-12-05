@@ -9,11 +9,11 @@ import { createReadStream, existsSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { PlanRequestSchema } from "../src/ai/brief";
-import { UpstreamError, decideWithClaude, planWithClaude } from "./anthropic";
+import { UpstreamError, decideWithClaude, explainWithClaude, planWithClaude } from "./anthropic";
 import { config } from "./config";
 import { decideWithJev } from "./jev";
 import { RateLimiter } from "./rateLimit";
-import { DecideRequestSchema } from "./schemas";
+import { DecideRequestSchema, ExplainRequestSchema } from "./schemas";
 
 const DIST = resolve("dist");
 const MIME: Record<string, string> = {
@@ -94,6 +94,15 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     if (!gate.ok) return send(res, 429, { error: gate.reason });
     const out = d.provider === "claude" ? await decideWithClaude(d) : await decideWithJev(d);
     return send(res, 200, out);
+  }
+
+  if (path === "/api/explain") {
+    const parsed = ExplainRequestSchema.safeParse(body);
+    if (!parsed.success) return send(res, 400, { error: "Invalid explain request", issues: parsed.error.issues.slice(0, 5) });
+    if (!config.anthropicKey) return send(res, 503, { error: "Claude is not configured on the server." });
+    const gate = limiter.check(clientIp(req));
+    if (!gate.ok) return send(res, 429, { error: gate.reason });
+    return send(res, 200, await explainWithClaude(parsed.data));
   }
 
   send(res, 404, { error: "Not found" });

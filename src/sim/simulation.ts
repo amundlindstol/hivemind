@@ -239,6 +239,9 @@ export class Simulation {
       case "setDust":
         this.setDust(c.level);
         break;
+      case "setComms":
+        this.setComms(c.machineId, c.seconds);
+        break;
       case "repairMachine": {
         const m = this.machine(c.machineId);
         if (m?.broken) {
@@ -484,8 +487,16 @@ export class Simulation {
     };
     const need = roles[t.spec.kind];
     if (!need) return null;
-    const missing = need.filter((r) => this.machines.every((m) => !r.kinds.includes(m.kind) || m.broken)).map((r) => r.role);
-    if (missing.length) return `no working ${missing.join(", no working ")}. Repair one or cancel the mission.`;
+    const missing = need.filter((r) => this.machines.every((m) => !r.kinds.includes(m.kind) || this.offline(m)));
+    if (missing.length) {
+      // Only radio loss among them: it comes back by itself, so say when.
+      const down = this.machines.filter((m) => missing.some((r) => r.kinds.includes(m.kind)));
+      if (down.every((m) => !m.broken && m.commsLost)) {
+        const back = Math.ceil((Math.min(...down.map((m) => m.commsLost!.until)) - this.tick) / TICK_HZ);
+        return `no ${missing.map((r) => r.role).join(" or ")} with a radio link. The first link is back in about ${back} s.`;
+      }
+      return `no working ${missing.map((r) => r.role).join(", no working ")}. Repair one or cancel the mission.`;
+    }
 
     if (t.spec.kind !== "haul") return null;
     const broken = this.machines.filter((m) => m.broken && !m.spec.flies);
@@ -538,7 +549,7 @@ export class Simulation {
 
   /** Machines free to take new work. */
   private isAvailable(m: Machine): boolean {
-    if (m.broken || m.pendingDecision) return false;
+    if (this.offline(m) || m.pendingDecision) return false;
     if (!m.job) return true;
     return m.job.type === "park" || m.job.type === "patrol";
   }
@@ -562,7 +573,7 @@ export class Simulation {
       const target = this.clearTarget(t.spec.target);
       if (!target || target.cleared) continue;
       const exc = this.machines
-        .filter((m) => m.kind === "excavator" && !m.broken && !m.pendingDecision && (this.isAvailable(m) || m.job?.type === "serve"))
+        .filter((m) => m.kind === "excavator" && !this.offline(m) && !m.pendingDecision && (this.isAvailable(m) || m.job?.type === "serve"))
         .sort((a, b) => this.cost(a.cell, target.def.workSpot) - this.cost(b.cell, target.def.workSpot))[0];
       if (!exc) {
         if (!t.note.startsWith("stalled")) t.note = "waiting for a free excavator";
@@ -653,6 +664,23 @@ export class Simulation {
     }
     for (const pid of [...needed].sort()) {
       const p = this.pile(pid)!;
+      const server = p.servedBy ? this.machine(p.servedBy) : undefined;
+      if (server?.job?.type === "serve" && server.job.phase === "to_spot") {
+        // Still on its way: hand over if a free loader is clearly closer (e.g. one whose radio link just came back next to the pile).
+        const mine = this.cost(server.cell, p.def.loaderSpot);
+        const closer = this.machines
+          .filter((m) => m !== server && m.kind === "loader" && this.isAvailable(m))
+          .map((m) => ({ m, c: this.cost(m.cell, p.def.loaderSpot) }))
+          .filter((x) => x.c + 8 < mine)
+          .sort((a, b) => a.c - b.c)[0];
+        if (closer) {
+          server.job = null;
+          server.path = [];
+          server.thought = `${closer.m.id} is closer to ${p.def.name}; handing over.`;
+          this.log("auction", `${closer.m.id} takes over loading at ${p.def.name} from ${server.id} (closer).`, closer.m.id);
+          p.servedBy = null;
+        }
+      }
       if (p.servedBy || p.tonnes <= 0.01) continue;
       const candidates = this.machines
         .filter((m) => m.kind === "loader" && this.isAvailable(m))
@@ -683,7 +711,7 @@ export class Simulation {
         m.thought = "Mission says park: returning to the depot.";
       }
     } else {
-      const drone = this.machines.find((m) => m.spec.flies && !m.broken && (!m.job || m.job.type === "park"));
+      const drone = this.machines.find((m) => m.spec.flies && !this.offline(m) && (!m.job || m.job.type === "park"));
       if (drone) {
         drone.job = { type: "patrol", waypoints: this.patrolRoute(), index: 0 };
         drone.thought = "Patrolling active haul routes to keep the shared map fresh.";
@@ -735,7 +763,7 @@ export class Simulation {
 
   private parkIdle(): void {
     for (const m of this.machines) {
-      if (m.job || m.broken || m.pendingDecision) continue;
+      if (m.job || this.offline(m) || m.pendingDecision) continue;
       if (m.load && m.kind === "truck") {
         this.disposeLeftover(m);
         continue;
@@ -756,7 +784,8 @@ export class Simulation {
     };
     const blockedHard = (c: Cell) => {
       const owner = this.traffic.ownerOf(c.x, c.y);
-      return !!owner && owner !== m.id && !!this.machine(owner)?.broken;
+      const o = owner ? this.machine(owner) : undefined;
+      return !!o && o !== m && this.offline(o);
     };
     const usable = spots.filter((c) => !blockedHard(c));
     return usable.find((c) => !taken(c)) ?? usable[0] ?? pile.def.truckSpot;
@@ -814,6 +843,7 @@ export class Simulation {
     for (const [k, exp] of m.avoid) if (exp <= this.tick) m.avoid.delete(k);
     for (const [k, exp] of m.berth) if (exp <= this.tick) m.berth.delete(k);
 
+    if (m.commsLost && this.holdForLink(m)) return;
     if (m.broken) {
       m.state = "broken";
       m.speed = 0;
@@ -1010,7 +1040,8 @@ export class Simulation {
     const usable = (c: Cell) => {
       if (!this.world.known.inBounds(c.x, c.y) || !this.world.believedPassable(c.x, c.y) || reserved.has(cellKey(c.x, c.y))) return false;
       const owner = this.traffic.ownerOf(c.x, c.y);
-      return !owner || owner === m.id || !this.machine(owner)?.broken;
+      const o = owner ? this.machine(owner) : undefined;
+      return !o || o === m || !this.offline(o);
     };
     if (usable(main)) return main;
     const around = (c: Cell) => NEIGHBORS8.map(([dx, dy]) => ({ x: c.x + dx, y: c.y + dy }));
@@ -1228,7 +1259,7 @@ export class Simulation {
       if (m.avoid.has(k) || m.berth.has(k)) return true;
       // Broken machines are fixed obstacles everyone knows about (fleet telemetry).
       const owner = this.traffic.ownerOf(x, y);
-      if (owner && owner !== m.id && this.machine(owner)?.broken) return true;
+      if (owner && owner !== m.id && this.offline(this.machine(owner)!)) return true;
       return false;
     };
   }
@@ -1377,7 +1408,7 @@ export class Simulation {
             corridor.occupants.size > 0 &&
             [...corridor.occupants].every((id) => {
               const o = this.machine(id);
-              if (!o || o.broken || o.hold !== null || o.path.length === 0) return true;
+              if (!o || this.offline(o) || o.hold !== null || o.path.length === 0) return true;
               // Or it's trying to come out through the cell I'm standing on: a head-on at the mouth.
               const nxt = o.path[o.pathIndex + 1];
               return o.waitTicks > 40 && !!nxt && this.traffic.ownerOf(nxt.x, nxt.y) === m.id;
@@ -1465,11 +1496,18 @@ export class Simulation {
     if (blocker && next.x === goal.x && next.y === goal.y) {
       // Someone is on my destination (e.g. a truck being loaded): just queue.
       m.thought = `Queued behind ${blocker} for ${goal.x},${goal.y}.`;
+      // Unless it's parked there with nothing to do (debris next to the depot puts a work spot on a
+      // parking spot): then it moves aside, or this waits forever.
+      const b = this.machine(blocker)!;
+      const resting = (b.state === "parked" || b.state === "idle") && b.path.length === 0 && b.speed < 0.01;
+      if (resting && !this.offline(b) && !b.hold && !b.yieldTarget && m.waitTicks > patience * 3) {
+        this.vacate(b, new Set([cellKey(goal.x, goal.y), cellKey(m.cell.x, m.cell.y)]), `Making room for ${m.id} at ${goal.x},${goal.y}.`, 300);
+      }
       return;
     }
     if (blocker) {
       const b = this.machine(blocker)!;
-      if (!b.broken && !b.spec.flies && b.path.length === 0 && !b.hold && !b.yieldTarget && b.speed < 0.01 && !b.job?.type.match(/^(serve)$/) && b.state !== "loading" && m.waitTicks > patience) {
+      if (!this.offline(b) && !b.spec.flies && b.path.length === 0 && !b.hold && !b.yieldTarget && b.speed < 0.01 && !b.job?.type.match(/^(serve)$/) && b.state !== "loading" && m.waitTicks > patience) {
         // The blocker has nowhere to go: ask it to make room off my route.
         const keep = new Set<number>([cellKey(m.cell.x, m.cell.y)]);
         for (let i = m.pathIndex; i < Math.min(m.path.length, m.pathIndex + 14); i++) keep.add(cellKey(m.path[i]!.x, m.path[i]!.y));
@@ -1477,7 +1515,7 @@ export class Simulation {
       }
       const bNext = b.path[b.pathIndex + 1];
       const headOn = bNext && bNext.x === m.cell.x && bNext.y === m.cell.y;
-      const stationary = b.speed < 0.01 && (b.broken || b.state === "loading" || b.state === "waiting_load" || b.state === "digging" || b.state === "parked" || b.state === "idle");
+      const stationary = b.speed < 0.01 && (this.offline(b) || b.state === "loading" || b.state === "waiting_load" || b.state === "digging" || b.state === "parked" || b.state === "idle");
       if ((headOn || stationary) && m.waitTicks > patience && m.replanCooldown === 0) {
         m.avoid.set(cellKey(next.x, next.y), this.tick + 100);
         m.replanCooldown = 30;
@@ -1559,7 +1597,7 @@ export class Simulation {
    * the fleet's map; returns false if there is nowhere to go.
    */
   private vacate(m: Machine, keepClear: Set<number>, why: string, ticks: number, dryRun = false): boolean {
-    if (m.spec.flies || m.broken) return false;
+    if (m.spec.flies || this.offline(m)) return false;
     const spots = new Set<number>();
     for (const p of this.piles) for (const c of [p.def.loaderSpot, p.def.truckSpot, ...p.def.altTruckSpots]) spots.add(cellKey(c.x, c.y));
     for (const d of this.dumps) spots.add(cellKey(d.def.dumpSpot.x, d.def.dumpSpot.y));
@@ -1737,7 +1775,7 @@ export class Simulation {
 
   /** Called from perception: unknown objects near a machine's path. */
   private checkUnknownObjects(m: Machine): void {
-    if (m.spec.flies || m.pendingDecision || m.decisionCooldown.unknown_object || m.broken) return;
+    if (m.spec.flies || m.pendingDecision || m.decisionCooldown.unknown_object || this.offline(m)) return;
     if (m.path.length === 0) return;
     for (const t of this.world.tracks) {
       if (t.cls !== "unknown" || t.hits < 3 || t.confidence < 0.35) continue;
@@ -2099,6 +2137,7 @@ export class Simulation {
       m.pendingDecision = null;
     }
     this.abortJob(m, "breakdown");
+    m.commsLost = null;
     m.broken = true;
     m.state = "broken";
     m.speed = 0;
@@ -2129,10 +2168,83 @@ export class Simulation {
         if (x === m.cell.x && y === m.cell.y) continue;
         if (next && next.x === x && next.y === y) continue;
         if (m.yieldTarget && m.yieldTarget.x === x && m.yieldTarget.y === y) continue;
+        if (m.commsLost && m.commsLost.stop.x === x && m.commsLost.stop.y === y) continue;
         if (Math.abs(m.pos.x - (x + 0.5)) < 1 && Math.abs(m.pos.y - (y + 0.5)) < 1) continue;
         this.traffic.release(m.id, { x, y });
       }
     }
+  }
+
+  /** Out of the controller's reach: broken, or no radio link. Others plan around it; it takes no work. */
+  offline(m: Machine): boolean {
+    return m.broken || m.commsLost !== null;
+  }
+
+  /**
+   * Radio loss. The machine can't get reservations or jobs from the site controller, so it does what
+   * real autonomous haulers do: finish the one cell it already holds, stop, and wait for the link.
+   * Its job goes back to the auction. `seconds` 0 restores the link.
+   */
+  private setComms(id: string, seconds: number): void {
+    const m = this.machine(id);
+    if (!m || m.broken) return;
+    if (seconds <= 0) {
+      if (m.commsLost) m.commsLost.until = this.tick;
+      return;
+    }
+    const until = this.tick + Math.round(seconds * TICK_HZ);
+    if (m.commsLost) {
+      m.commsLost.until = Math.max(m.commsLost.until, until);
+      return;
+    }
+    if (m.pendingDecision) {
+      const d = this.decisions.get(m.pendingDecision);
+      if (d) d.status = "resolved";
+      m.pendingDecision = null;
+    }
+    this.abortJob(m, "radio link lost");
+    m.hold = null;
+    m.yieldTarget = null;
+    const stop = m.spec.flies || this.atCellCenter(m) ? m.cell : this.nearestHeldCell(m);
+    m.commsLost = { until, stop: { ...stop } };
+    m.thought = "Radio link lost: stopping in the cell I hold until the link is back.";
+    this.log("warning", `${m.name} lost its radio link. It stops in place; its work goes back to the auction.`, m.id);
+    for (const o of this.machines) o.mapVersion = -1;
+  }
+
+  /** Each tick while the link is down. Returns false once the link is back (normal control resumes). */
+  private holdForLink(m: Machine): boolean {
+    const c = m.commsLost!;
+    if (this.tick >= c.until) {
+      m.commsLost = null;
+      m.state = "idle";
+      m.idleTicks = 0;
+      m.thought = "Radio link restored. Back under the site controller.";
+      this.log("info", `${m.name}'s radio link is back. It rejoins the auction.`, m.id);
+      for (const o of this.machines) o.mapVersion = -1;
+      return false;
+    }
+    m.state = "nolink";
+    const secs = Math.ceil((c.until - this.tick) / TICK_HZ);
+    m.thought = `Radio link lost (${secs} s): holding position, own sensors still on.`;
+    if (m.spec.flies) {
+      m.speed = 0; // hovers in place
+      return true;
+    }
+    // Roll into the cell it holds, unless its own proximity ring says someone is right there.
+    if (m.proximity < SAFETY.closeStop) {
+      this.brake(m);
+      return true;
+    }
+    if (this.moveToward(m, cellCenter(c.stop))) {
+      if (m.cell.x !== c.stop.x || m.cell.y !== c.stop.y) {
+        this.traffic.release(m.id, m.cell);
+        m.cell = { ...c.stop };
+        this.traffic.updateCorridorOccupancy(m.id);
+      }
+      m.speed = 0;
+    }
+    return true;
   }
 
   private nearestHeldCell(m: Machine): Cell {
@@ -2187,7 +2299,8 @@ export class Simulation {
 
   private updatePerception(): void {
     this.machines.forEach((m, i) => {
-      if (m.broken) return;
+      // A machine without a radio link still sees, but nothing it sees reaches the shared map.
+      if (m.broken || m.commsLost) return;
       if ((this.tick + i) % 2 !== 0) return;
       this.world.scan(m, this.truth, this.people, this.tick, this.rng, this.sensorFactor(m), this.dust);
     });

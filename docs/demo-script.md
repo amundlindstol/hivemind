@@ -56,6 +56,11 @@ Click the truck and press `e` (or the **👁 machine's eye** chip).
 Open the **Decisions** tab: engine, confidence, latency, and the rule engine's
 shadow answer.
 
+Press `b` (**🧠 fleet's belief**) and back.
+
+> "Left is the world; this is what the fleet believes. Debris nobody has seen yet
+> isn't on its map. It plans on this, never on the truth."
+
 ## 2:10 Exceptions and the operator (40 s)
 
 Drag a 🪨 onto the north road, then drop the 🔧 on a truck.
@@ -86,6 +91,14 @@ confirms the replay reproduced the original state exactly.
 
 ## If there's time
 
+- **🌫 Weather** (`w` twice for heavy dust): sensors reach less, so the fleet drives
+  at the speed that lets it stop within what it can still see. The event log says
+  by how much; the eye view fogs out.
+- **📡 Radio loss** on a moving truck: it stops in the cell it holds, its trip goes
+  back to the auction, and 30 s later it rejoins.
+- **Why?** on any queued truck: "waiting, not stuck: the next cell is reserved by
+  T3, which is being loaded". Open the facts to show it's read from state.
+
 - **🔮 Compare options** before running a haul: four futures of the same site,
   simulated to the end in parallel. Run the fastest; the app confirms at the end that
   it finished exactly when forecast.
@@ -98,7 +111,7 @@ confirms the replay reproduced the original state exactly.
 
 - `npm run eval`: compare decision engines on 21 labelled situations, including
   *unsafe* answers.
-- `npm run fuzz -- 60`: 60 random seeds of people, rockfalls and breakdowns, 0
-  safety incidents.
+- `npm run fuzz -- 200`: 200 random seeds of people, rockfalls, breakdowns, dust
+  and radio loss: every mission finishes, 0 safety incidents.
 - The **Watch the showcase** button runs a scripted 5-minute version of all of the
   above with captions.

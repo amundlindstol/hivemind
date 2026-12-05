@@ -5,6 +5,7 @@
 import { planOffline } from "../ai/offlinePlanner";
 import { decideByRules } from "../ai/providers/rules";
 import { AiHost, type DecisionEngine, type PlannerMode, type PlannerTrace } from "../ai/host";
+import type { Explanation } from "../ai/explain";
 import type { MissionPlan } from "../ai/schema";
 import { Director, type DirectorApi, SHOWCASE } from "../director";
 import { type Recording, downloadJson, makeRecording, parseRecording } from "../recording";
@@ -22,7 +23,7 @@ import {
 } from "../sim/challenge";
 import { fingerprint } from "../sim/fingerprint";
 import { CURVE_STEP, type ForecastResult, type PlanVariant, planVariants, rebuild } from "../sim/fork";
-import type { Cell } from "../sim/grid";
+import { CELL_METERS, type Cell } from "../sim/grid";
 import { productivity, TIME_GROUPS } from "../sim/productivity";
 import { describeTask, jobTaskId, Simulation } from "../sim/simulation";
 import { DT, type DecisionRequest, type EventKind, type Machine, type SimEvent, type TimedCommand } from "../sim/types";
@@ -30,7 +31,7 @@ import { fmtTime, h, renderIf } from "./dom";
 import { runForecasts } from "./forecastPool";
 import { Timeline } from "./timeline";
 
-type Tool = "select" | "person" | "debris" | "break";
+type Tool = "select" | "person" | "debris" | "break" | "radio";
 type Tab = "events" | "decisions" | "productivity" | "about";
 
 /** Event log filters: which event kinds each one shows (null = everything). */
@@ -52,10 +53,11 @@ const PRESETS = [
 ];
 
 const TOOL_HINTS: Record<Tool, string> = {
-  select: "Click a machine to inspect it. Drag to orbit, right-drag to pan, scroll to zoom. Sabotage: drag 👷 🪨 🔧 onto the map.",
+  select: "Click a machine to inspect it. Drag to orbit, right-drag to pan, scroll to zoom. Sabotage: drag 👷 🪨 🔧 📡 onto the map.",
   person: "Click the ground (or drag 👷 onto the map) to put a worker on site. The fleet only knows once a sensor sees them.",
   debris: "Click a road (or drag 🪨 onto it) to drop a rock. Machines must detect it before they can plan around it.",
   break: "Click a machine (or drag 🔧 onto it) to break it down. Again to repair.",
+  radio: "Click a machine (or drag 📡 onto it) to cut its radio link for 30 s. It stops in place; its job goes back to the auction.",
 };
 
 const STATE_LABEL: Record<string, string> = {
@@ -72,6 +74,7 @@ const STATE_LABEL: Record<string, string> = {
   awaiting_decision: "deciding…",
   awaiting_operator: "needs operator",
   broken: "broken",
+  nolink: "no link",
 };
 
 const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
@@ -104,6 +107,9 @@ export class App {
     engineBefore: DecisionEngine;
   } | null = null;
   private lastPanel = 0;
+  /** Last "Why?" answer: a snapshot at the tick it was asked. */
+  private why: (Explanation & { note?: string; costUsd?: number; pending?: boolean }) | null = null;
+  private showFacts = false;
   private toastTimer = 0;
   private readonly seed: number;
 
@@ -257,6 +263,7 @@ export class App {
       ["person", "👷 Worker"],
       ["debris", "🪨 Rockfall"],
       ["break", "🔧 Breakdown"],
+      ["radio", "📡 Radio loss"],
     ];
     for (const [t, label] of tools) {
       const b = h("button", { on: { click: () => this.setTool(t) } }, label);
@@ -312,6 +319,7 @@ export class App {
           ["estop", "e-stop / broken"],
           ["awaiting_decision", "deciding"],
           ["awaiting_operator", "needs operator"],
+          ["nolink", "no radio link"],
         ] as const
       ).map(([s, label]) => h("span", h("span.dot", { style: { background: hex(STATE_COLORS[s]) } }), label)),
       h("span", h("span.dot", { style: { background: "#5ce1e6" } }), "perceived person"),
@@ -601,11 +609,15 @@ export class App {
     if (el.eye.style.top !== top) el.eye.style.top = top;
     if (el.eye.style.bottom !== bottom) el.eye.style.bottom = bottom;
     const fov = m.spec.sensorFov >= Math.PI * 2 - 1e-6 ? "360°" : `${Math.round((m.spec.sensorFov * 180) / Math.PI)}°`;
-    const title = `${m.id}'s eye · ${m.spec.sensorRange} m · ${fov}${m.spec.flies ? " · looking down" : " · needs line of sight"}`;
+    const full = m.spec.sensorRange * CELL_METERS;
+    const reach = Math.round(full * this.sim.sensorFactor(m));
+    const range = reach < full ? `${reach} of ${full} m (dust)` : `${full} m`;
+    const title = `${m.id}'s eye · ${range} · ${fov}${m.spec.flies ? " · looking down" : " · needs line of sight"}`;
     if (el.eyeTitle.textContent !== title) el.eyeTitle.textContent = title;
     const rec = this.sim.world.lastScans.get(m.id);
     let foot: string;
     if (m.broken) foot = "Sensors offline: the machine is broken. The rest of the fleet keeps the shared map up to date.";
+    else if (m.commsLost) foot = "Radio link lost: the machine still sees for its own safety, but nothing it sees reaches the shared map until the link is back.";
     else if (!rec) foot = "No scan yet.";
     else {
       const n = rec.detections.length;
@@ -705,7 +717,7 @@ export class App {
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
       const { cell, machineId } = this.view.pick(e.clientX, e.clientY);
-      if (tool === "break") {
+      if (tool === "break" || tool === "radio") {
         const m = machineId ? this.sim.machine(machineId) : undefined;
         this.view.hover(m ? m.cell : cell, m ? 0xffd34d : 0xff4d4f);
       } else {
@@ -733,7 +745,11 @@ export class App {
 
   /** Put a worker, a rock or a breakdown where the user pointed. Returns false if the spot doesn't take it. */
   private applyTool(tool: Exclude<Tool, "select">, cell: Cell | null, machineId: string | null): boolean {
-    if (this.challenge) {
+    if (this.challenge && tool === "radio") {
+      this.toast("Radio loss isn't part of the challenge's sabotage budget.");
+      return false;
+    }
+    if (this.challenge && tool !== "radio") {
       const kind: SabotageKind = tool === "person" ? "spawnPerson" : tool === "debris" ? "placeDebris" : "breakMachine";
       const broken = tool === "break" && machineId && this.sim.machine(machineId)?.broken;
       if (broken) {
@@ -765,6 +781,20 @@ export class App {
         this.toast(m.broken ? `${m.name} repaired.` : `${m.name} broke down. Its work goes back to the auction.`);
         return true;
       }
+      case "radio": {
+        if (!machineId) {
+          this.toast("Drop the radio on a machine to cut its link for 30 s (again to restore it).");
+          return false;
+        }
+        const m = this.sim.machine(machineId)!;
+        if (m.broken) {
+          this.toast(`${m.name} is broken down; its radio doesn't matter right now.`);
+          return false;
+        }
+        this.sim.enqueue({ type: "setComms", machineId, seconds: m.commsLost ? 0 : 30 });
+        this.toast(m.commsLost ? `${m.name}'s link restored.` : `${m.name} lost its radio link for 30 s. It stops where it is.`);
+        return true;
+      }
     }
   }
 
@@ -774,13 +804,14 @@ export class App {
       if (e.key === " ") {
         e.preventDefault();
         this.togglePause();
-      } else if (e.key >= "1" && e.key <= "4") this.setTool((["select", "person", "debris", "break"] as Tool[])[Number(e.key) - 1]!);
+      } else if (e.key >= "1" && e.key <= "5") this.setTool((["select", "person", "debris", "break", "radio"] as Tool[])[Number(e.key) - 1]!);
       else if (e.key === "Escape") this.select(null);
       else if (e.key === "s") this.toggleLayer("sensors");
       else if (e.key === "f") this.toggleLayer("freshness");
       else if (e.key === "e") this.toggleLayer("eye");
       else if (e.key === "b") this.toggleLayer("belief");
       else if (e.key === "w") this.cycleDust();
+      else if (e.key === "y" && this.view.selected) this.askWhy(this.view.selected);
       else if (e.key === "n") this.skip(60);
     });
   }
@@ -1464,7 +1495,8 @@ export class App {
 
   private refreshFleet(force = false): void {
     const sim = this.sim;
-    const key = JSON.stringify([this.view.selected, sim.machines.map((m) => [m.state, m.thought, m.load?.tonnes ?? 0, m.broken])]);
+    const w = this.why;
+    const key = JSON.stringify([this.view.selected, sim.machines.map((m) => [m.state, m.thought, m.load?.tonnes ?? 0, m.broken]), w && [w.machineId, w.tick, w.source, w.answer, w.pending, this.showFacts]]);
     if (force) (this.el.fleet as HTMLElement & { _key?: string })._key = "";
     renderIf(this.el.fleet, key, () => sim.machines.map((m) => this.renderMachine(m)));
   }
@@ -1495,6 +1527,7 @@ export class App {
         ),
         h(
           "div.actions",
+          h("button.btn.small.why-btn", { title: "Explain from the machine's state (key y)", on: { click: (e: Event) => (e.stopPropagation(), this.askWhy(m.id)) } }, "Why?"),
           h("button.btn.small", { on: { click: (e: Event) => (e.stopPropagation(), this.view.focusOn(m.id)) } }, "Center"),
           h(
             "button.btn.small",
@@ -1504,7 +1537,33 @@ export class App {
         ),
       );
     }
+    const w = this.why;
+    if (sel && w && w.machineId === m.id) card.append(this.renderWhy(w));
     return card;
+  }
+
+  private askWhy(id: string): void {
+    this.select(id);
+    this.showFacts = false;
+    void this.host.explain(id, (e) => {
+      this.why = { ...e, pending: e.source === "template" && !e.note && !!this.host.health?.claude };
+      this.refreshFleet(true);
+    });
+  }
+
+  private renderWhy(w: NonNullable<App["why"]>): HTMLElement {
+    const age = Math.round((this.sim.tick - w.tick) / 10);
+    const cited = new Set(w.cites);
+    const src = w.source === "llm" ? `Claude, from ${w.cites.length} cited fact${w.cites.length === 1 ? "" : "s"}${w.costUsd ? ` · $${w.costUsd.toFixed(4)}` : ""}` : "template, from the simulation's state";
+    return h(
+      "div.why",
+      { on: { click: (e: Event) => e.stopPropagation() } },
+      h("div.why-head", h("b", `Why? `), h("span.small.muted", `${age > 0 ? `${age} s ago · ` : ""}${src}${w.pending ? " · asking Claude…" : ""}`)),
+      h("div.why-answer", w.answer),
+      w.note ? h("div.small.muted", w.note) : null,
+      h("button.linkish.small", { on: { click: () => ((this.showFacts = !this.showFacts), this.refreshFleet(true)) } }, this.showFacts ? "Hide facts" : `Show the ${w.facts.length} facts it rests on`),
+      this.showFacts ? h("ol.why-facts", { start: "0" }, ...w.facts.map((f, i) => h(`li${cited.has(i) ? ".cited" : ""}`, f.text))) : null,
+    );
   }
 
   private refreshHud(): void {
@@ -1676,7 +1735,9 @@ export class App {
       h("p", h("b", "Why this demo: "), "real autonomous fleets need more than a clever model. They need typed interfaces between AI and machines, deterministic safety, traffic management, honest perception and a human in the loop when the system is unsure. This is a small, end-to-end version of that stack."),
       h("p", h("b", "Two speeds of thinking. "), "The mission planner (System 2) is an LLM that outputs a typed task graph via structured outputs. A strict schema plus a semantic validator (routes, capacities, materials, dependencies) rejects bad plans and feeds the errors back for repair. Per-machine decisions (System 1) are small typed questions answered by a rule engine, Claude, or a dedicated decision model like Jev, each with a confidence. Below a threshold the question goes to a remote operator."),
       h("p", h("b", "No AI in the control loop. "), "Work is allocated by a contract-net auction, paths by A* on the fleet's shared map, traffic by cell reservations and one-lane corridor locks with deadlock breaking. A deterministic safety layer stops machines near perceived people and always overrides."),
-      h("p", h("b", "Honest perception. "), "Machines never read ground truth for dynamic things. Sensors have range, field of view, occlusion, noise, misclassification and ghosts; detections from every machine (and the drone) are fused into shared tracks. The machine's-eye view (E) shows one machine's raw detections next to the truth."),
+      h("p", h("b", "Honest perception. "), "Machines never read ground truth for dynamic things. Sensors have range, field of view, occlusion, noise, misclassification and ghosts; detections from every machine (and the drone) are fused into shared tracks. The machine's-eye view (E) shows one machine's raw detections next to the truth; the fleet's-belief view (B) shows the whole map as the fleet knows it."),
+      h("p", h("b", "Degrading safely. "), "Dust shortens sensor reach, so machines slow to stop within what they can still see. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."),
+      h("p", h("b", "Explainable. "), "Why? (Y) answers from facts read off a machine's typed state (its job, who holds the cell it waits for, safety tracks, link, weather, last decision) and cites them. An LLM can phrase the answer, but only from those facts."),
       h("p", h("b", "Forking the future. "), "A run is a pure function of its seed and timed commands, so any moment can be rebuilt and played forward. 🔮 Compare options forks the site and plays each plan variant to the end in parallel workers before anything moves; the timeline rewinds to any moment and replays it exactly until you change something. The challenge scores your sabotage against the undisturbed run, forecast the same way."),
       h("p", h("b", "Deterministic and replayable. "), "The simulation is a pure function of (seed, timed commands). Plans and decisions enter as commands, so every run can be exported and replayed exactly without calling a model again."),
     );

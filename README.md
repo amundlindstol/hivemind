@@ -72,7 +72,7 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
 
 ### Things to try
 
-- **Sabotage by drag and drop:** drag 👷, 🪨 or 🔧 from the toolbar onto the map
+- **Sabotage by drag and drop:** drag 👷, 🪨, 🔧 or 📡 from the toolbar onto the map
   (or pick the tool and click). Everything below works either way.
 - **Worker tool:** drop a person on a haul road. Watch the sensors pick them up (cyan
   rings are what the fleet believes), the safety layer stop machines, and a decision
@@ -82,6 +82,22 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
 - **Breakdown tool:** break a truck mid-trip; its work goes back to the auction.
   Break the excavator during a clear task and the task says it's stalled until you
   repair it.
+- **📡 Radio loss:** cut a machine's link to the site controller for 30 s. It
+  stops in the one cell it already holds (it can't get new reservations), its job goes
+  back to the auction, its scans stop reaching the shared map, and others route around
+  it. The link comes back on its own and it rejoins the work.
+- **🌫 Weather** (key `w`): dust shortens every sensor's reach and makes detections
+  noisier, so the fleet slows down to always stop within what it can see. Clear,
+  dusty (40%) or heavy (80%); the map hazes over, sensor cones shrink and the
+  machine's eye fogs out at its reduced reach.
+- **Why?** (key `y`): select a machine and ask why it's doing what it's doing. The
+  answer is built from facts read off its typed state (job, the cell it waits for and
+  who holds it, safety tracks, link, weather, last decision) and cites them; open
+  the list to see which. Offline it's a template; with an API key Claude phrases it
+  from the same facts and must cite the ones it used.
+- **🧠 Fleet's belief** (key `b`): the map as the fleet knows it. Debris nobody has
+  seen isn't there, people appear only as the tracks the fleet holds, and stale
+  areas fade. Toggle back and forth to see the gap between the world and the model.
 - **🔮 Compare options:** type a mission and press it instead of *Plan & run*. The
   planner's validated plan and variants of it (other truck counts, hauls in
   parallel) are each played to the end on a fork of the live site, in parallel Web
@@ -146,7 +162,8 @@ src/sim/         deterministic simulation (no DOM, runs in Node)
   productivity.ts  throughput, time shares, bottleneck verdict
   site.ts          the quarry layout
   fingerprint.ts   state hash for determinism tests and replay checks
-src/ai/          planner schema, validator, offline parser, prompts, decision engines
+src/ai/          planner schema, validator, offline parser, prompts, decision engines,
+                 "Why?" facts and explanations
 server/          API proxy (Claude, Jev), rate limiting, static hosting
 src/render/      Three.js scene, procedural machine models, terrain
 src/ui/          console UI
@@ -156,7 +173,7 @@ tests/           vitest: determinism, safety, recovery, planning, validation, se
 
 ```bash
 npm test                     # unit + scenario tests
-npm run fuzz -- 60           # 60 seeds of random people, debris, breakdowns and mission changes
+npm run fuzz -- 60           # 60 seeds of random people, debris, breakdowns, dust, radio loss and mission changes
 npm run showcase:headless    # the showcase script without a browser
 npm run eval                 # compare decision engines on labelled cases
 ```
@@ -173,6 +190,9 @@ npm run eval                 # compare decision engines on labelled cases
   the controller can't validate. A bad plan is rejected, not half-executed.
 - **Honest perception:** the controller plans on what the fleet has seen, not on
   ground truth, which is why a rockfall has to be discovered before it is avoided.
+- **Degrade safely:** a machine that loses its radio finishes the one cell it holds
+  and stops; dust lowers speed rather than hope; a 360° proximity ring covers the
+  cameras' blind spots, so nothing moves off with a person beside it.
 - **Replayable incidents:** deterministic replays make every surprising behaviour a
   test case.
 
