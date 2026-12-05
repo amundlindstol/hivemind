@@ -572,8 +572,16 @@ export class Simulation {
       if (this.machines.some((m) => jobTaskId(m.job) === t.spec.id)) continue;
       const target = this.clearTarget(t.spec.target);
       if (!target || target.cleared) continue;
+      // An excavator stuck on its way to a clear job it can't reach may switch to one it can
+      // (e.g. debris on the ramp cuts it off from the north rockfall, but it can reach the ramp).
+      const strandedOnClear = (m: Machine) => {
+        if (m.job?.type !== "clear" || m.job.phase !== "to_spot" || m.path.length > 0) return false;
+        const theirs = this.clearTarget(m.job.targetId);
+        return !!theirs && !Number.isFinite(this.cost(m.cell, theirs.def.workSpot));
+      };
       const exc = this.machines
-        .filter((m) => m.kind === "excavator" && !this.offline(m) && !m.pendingDecision && (this.isAvailable(m) || m.job?.type === "serve"))
+        .filter((m) => m.kind === "excavator" && !this.offline(m) && !m.pendingDecision && (this.isAvailable(m) || m.job?.type === "serve" || strandedOnClear(m)))
+        .filter((m) => Number.isFinite(this.cost(m.cell, target.def.workSpot)) || !strandedOnClear(m))
         .sort((a, b) => this.cost(a.cell, target.def.workSpot) - this.cost(b.cell, target.def.workSpot))[0];
       if (!exc) {
         if (!t.note.startsWith("stalled")) t.note = "waiting for a free excavator";
@@ -1153,6 +1161,11 @@ export class Simulation {
         this.log("task", `${m.name} started clearing ${target.def.name}.`, m.id);
       } else if (r === "nopath") {
         m.thought = `Cannot reach ${target.def.name}; waiting for a route.`;
+        const t = this.task(job.taskId);
+        if (t && !t.note.startsWith("stalled")) t.note = `waiting: ${m.id} has no known route to ${target.def.name}`;
+      } else {
+        const t = this.task(job.taskId);
+        if (t?.note.startsWith("waiting:")) t.note = "";
       }
       return true;
     }
@@ -1500,7 +1513,11 @@ export class Simulation {
       // parking spot): then it moves aside, or this waits forever.
       const b = this.machine(blocker)!;
       const resting = (b.state === "parked" || b.state === "idle") && b.path.length === 0 && b.speed < 0.01;
-      if (resting && !this.offline(b) && !b.hold && !b.yieldTarget && m.waitTicks > patience * 3) {
+      // Or it's stuck on my destination waiting for a route of its own (e.g. on the dump spot behind a broken ramp).
+      const bGoal = b.goal;
+      const noRoute = b.path.length === 0 && !b.pendingDecision;
+      const stuckThere = b.state === "queued" && b.speed < 0.01 && (b.waitTicks > 150 || noRoute) && !!bGoal && (bGoal.x !== goal.x || bGoal.y !== goal.y);
+      if ((resting || stuckThere) && !this.offline(b) && !b.hold && !b.yieldTarget && m.waitTicks > patience * 3) {
         this.vacate(b, new Set([cellKey(goal.x, goal.y), cellKey(m.cell.x, m.cell.y)]), `Making room for ${m.id} at ${goal.x},${goal.y}.`, 300);
       }
       return;

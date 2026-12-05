@@ -79,6 +79,10 @@ for (let seed = 1; seed <= n; seed++) {
     for (const [tt, id] of setTimeoutTick) if (tt === t) sim.enqueue({ type: "repairMachine", machineId: id });
     if (t === 9000) sim.enqueue({ type: "removePeople" });
     runHeadless(sim, 50, { operatorDelayTicks: 60 });
+    if (only !== null && process.env.FUZZ_WATCH && t % 250 === 0) {
+      const ids = process.env.FUZZ_WATCH.split(",");
+      console.log(`t=${t} ` + sim.machines.filter((m) => ids.includes(m.id)).map((m) => `${m.id} ${m.state} @${m.cell.x},${m.cell.y} wait=${m.waitTicks} goal=${m.goal?.x},${m.goal?.y} | ${m.thought}`).join("\n     "));
+    }
     if (only !== null && process.env.FUZZ_TRACE && t % 1000 === 0) {
       console.log(`t=${t} ` + sim.tasks.map((k) => `${k.spec.id}:${k.status}:${k.delivered}:${k.note}`).join(" | "));
       console.log("   " + sim.machines.map((m) => `${m.id}:${m.state}@${m.cell.x},${m.cell.y}:${m.job?.type ?? "-"}/${(m.job as { phase?: string } | null)?.phase ?? ""}`).join(" "));
