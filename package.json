@@ -21,7 +21,8 @@
     "fuzz": "tsx scripts/fuzz.ts",
     "showcase:headless": "tsx scripts/showcase.ts",
     "start": "NODE_ENV=production tsx server/index.ts",
-    "eval": "tsx scripts/eval-decisions.ts"
+    "eval": "tsx scripts/eval-decisions.ts",
+    "smoke": "tsx scripts/smoke.ts"
   },
   "license": "MIT",
   "dependencies": {
@@ -34,6 +35,7 @@
     "@types/node": "^26.6.11",
     "@types/three": "^0.187.0",
     "concurrently": "^10.1.0",
+    "playwright": "^1.63.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vitest": "^5.1.2"

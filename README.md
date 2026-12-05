@@ -1,5 +1,7 @@
 # Hivemind
 
+[![CI](https://github.com/amundlindstol/hivemind/actions/workflows/ci.yml/badge.svg)](https://github.com/amundlindstol/hivemind/actions/workflows/ci.yml)
+
 **A fleet of autonomous site machines that coordinate live in the browser.** Haul
 trucks, wheel loaders, an excavator and a survey drone share one quarry, one map and
 one goal. You type the goal in plain language. An LLM turns it into a typed,
@@ -126,6 +128,8 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
   truck-bound verdict. Try the same haul with 2 trucks and with 4.
 - **Fast-forward:** speeds up to 32×, or **⏭ 1 min** (key `n`) to jump ahead. A jump
   stops early if a machine asks for the operator, a task stalls or the mission ends.
+- **🔗 Share:** copies a link with the whole run in it (seed and commands, compressed
+  into the URL; nothing is stored on a server). Opening it replays the run exactly.
 - **Export / Replay:** download a run, reload, replay it exactly.
 
 A timed walkthrough for a recording or live demo is in [docs/demo-script.md](docs/demo-script.md).
@@ -176,6 +180,7 @@ npm test                     # unit + scenario tests
 npm run fuzz -- 60           # 60 seeds of random people, debris, breakdowns, dust, radio loss and mission changes
 npm run showcase:headless    # the showcase script without a browser
 npm run eval                 # compare decision engines on labelled cases
+npm run build && npm run smoke   # a real browser runs a mission on the built app
 ```
 
 ## How this maps to real retrofit autonomy

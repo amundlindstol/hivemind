@@ -16,5 +16,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npm run fuzz -- 20
+      # Random people, rockfalls, breakdowns, dust, radio loss and mission changes:
+      # every mission must finish, with no safety incident and no unexplained stall.
+      - run: npm run fuzz -- 100
       - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      # A real browser loads the build, runs a mission with sabotage, and checks the 3D view draws.
+      - run: npm run smoke

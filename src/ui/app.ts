@@ -9,6 +9,7 @@ import type { Explanation } from "../ai/explain";
 import type { MissionPlan } from "../ai/schema";
 import { Director, type DirectorApi, SHOWCASE } from "../director";
 import { type Recording, downloadJson, makeRecording, parseRecording } from "../recording";
+import { decodeRun, encodeRun } from "../share";
 import { type EyeBox, SceneView, STATE_COLORS } from "../render/scene";
 import {
   BUDGET,
@@ -175,6 +176,7 @@ export class App {
     this.host.listeners.push(() => this.refreshPlanner());
     void this.host.refreshHealth().then(() => this.refreshHealth());
     this.refreshAll();
+    void this.openSharedRun();
     requestAnimationFrame((t) => this.frame(t));
   }
 
@@ -226,6 +228,7 @@ export class App {
         h("button.btn.small", { title: "Scripted tour with captions", on: { click: () => this.startShowcase() } }, "▶ Showcase"),
         h("button.btn.small", { title: "Try to break the fleet with a sabotage budget", on: { click: () => this.startChallenge() } }, "🎯 Challenge"),
         h("button.btn.small", { title: "Start over with a fresh site", on: { click: () => this.reset() } }, "Reset"),
+        h("button.btn.small", { title: "Copy a link that replays this run exactly", on: { click: () => void this.shareRun() } }, "🔗 Share"),
         h("button.btn.small", { title: "Download this run (replays exactly)", on: { click: () => this.exportRun() } }, "Export"),
         h("button.btn.small", { title: "Replay a downloaded run", on: { click: () => this.importRun() } }, "Replay…"),
       ),
@@ -883,6 +886,8 @@ export class App {
     this.el.caption.style.display = "none";
     this.replay = null;
     this.host.replaying = false;
+    // Leaving a shared run: drop it from the address bar so a reload starts fresh.
+    if (location.hash.includes("run=")) history.replaceState(null, "", location.pathname + location.search);
     this.sim = new Simulation({ seed });
     this.firstDelivery.clear();
     this.operatorShown.clear();
@@ -903,6 +908,32 @@ export class App {
     this.toast(`Exported ${rec.commands.length} commands over ${fmtTime(rec.endTick)}.`);
   }
 
+  /** Copy a link that replays this run; the whole recording rides in the URL hash. */
+  private async shareRun(): Promise<void> {
+    if (this.sim.recorded.length === 0) return this.toast("Nothing to share yet: give the fleet a mission first.");
+    const note = this.challenge ? "challenge run" : (this.sim.mission?.prompt ?? "");
+    const url = `${location.origin}${location.pathname}#${await encodeRun(makeRecording(this.sim, note))}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      this.toast(`Link copied (${(url.length / 1024).toFixed(1)} kB). Opening it replays this run exactly, up to ${fmtTime(this.sim.tick)}.`);
+    } catch {
+      history.replaceState(null, "", url);
+      this.toast("Couldn't reach the clipboard: the link is now in the address bar.");
+    }
+  }
+
+  /** On load: a `#run=` link replays the shared run. */
+  private async openSharedRun(): Promise<void> {
+    try {
+      const rec = await decodeRun(location.hash);
+      if (!rec) return;
+      this.startReplay(rec);
+      this.toast(`Replaying a shared run${rec.note ? `: “${rec.note.slice(0, 80)}”` : ""}. Reset to take control.`);
+    } catch (e) {
+      this.toast(e instanceof Error ? e.message : "Could not open that link.");
+    }
+  }
+
   private importRun(): void {
     const input = h("input", { type: "file", accept: "application/json" }) as HTMLInputElement;
     input.addEventListener("change", async () => {
@@ -918,7 +949,9 @@ export class App {
   }
 
   startReplay(rec: Recording): void {
+    const hash = location.hash;
     this.reset(rec.seed);
+    if (hash.includes("run=")) history.replaceState(null, "", location.pathname + location.search + hash);
     this.replay = { rec, index: 0 };
     this.host.replaying = true;
     this.setSpeed(2);
