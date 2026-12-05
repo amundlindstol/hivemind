@@ -974,3 +974,38 @@ table.grid td.wrap {
   border-color: var(--accent);
   color: var(--text);
 }
+
+.drag-ghost {
+  position: fixed;
+  top: -100px;
+  left: -100px;
+  font-size: 36px;
+  line-height: 44px;
+  width: 44px;
+  text-align: center;
+  pointer-events: none;
+}
+.tools button[draggable="true"] {
+  cursor: grab;
+}
+
+/* --- narrower desktops: keep the top bar on one line, tools clear of the layer chips --- */
+@media (max-width: 1500px) {
+  .topbar .seg button {
+    padding: 4px 6px;
+  }
+  .topbar {
+    gap: 8px;
+  }
+}
+.toolbar {
+  max-width: calc(100% - 330px);
+}
+.tools {
+  flex-wrap: wrap;
+}
+@media (max-width: 760px) {
+  .toolbar {
+    max-width: none;
+  }
+}

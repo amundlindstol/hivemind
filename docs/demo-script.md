@@ -38,7 +38,7 @@ Point at the haul task's progress bar and ETA.
 
 ## 1:30 Perception and safety (40 s)
 
-Use the **worker** tool to drop a person on the haul road in front of a truck.
+Drag the 👷 from the toolbar onto the haul road in front of a truck.
 
 > "Nobody told the fleet about this person: it has to see them. Cyan rings are what
 > the fleet believes. The safety layer is deterministic and always wins: the truck
@@ -50,7 +50,7 @@ shadow answer.
 
 ## 2:10 Exceptions and the operator (40 s)
 
-Use the **rockfall** tool on the north road, then **break** a truck.
+Drag a 🪨 onto the north road, then drop the 🔧 on a truck.
 
 > "The first truck to see the rockfall asks whether to reroute or request clearing.
 > The broken truck's trip goes back into the auction. Anything the decision engine

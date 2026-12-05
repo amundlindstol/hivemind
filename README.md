@@ -72,6 +72,8 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
 
 ### Things to try
 
+- **Sabotage by drag and drop:** drag 👷, 🪨 or 🔧 from the toolbar onto the map
+  (or pick the tool and click). Everything below works either way.
 - **Worker tool:** drop a person on a haul road. Watch the sensors pick them up (cyan
   rings are what the fleet believes), the safety layer stop machines, and a decision
   after a few seconds stopped.
@@ -86,6 +88,8 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
 - **Productivity tab:** tonnes per hour and where each machine's time goes
   (working, queueing at the loader, traffic, safety stops), with a loader-bound or
   truck-bound verdict. Try the same haul with 2 trucks and with 4.
+- **Fast-forward:** speeds up to 32×, or **⏭ 1 min** (key `n`) to jump ahead. A jump
+  stops early if a machine asks for the operator, a task stalls or the mission ends.
 - **Export / Replay:** download a run, reload, replay it exactly.
 
 A timed walkthrough for a recording or live demo is in [docs/demo-script.md](docs/demo-script.md).

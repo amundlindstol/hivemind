@@ -8,6 +8,7 @@ import { Director, type DirectorApi, SHOWCASE } from "../director";
 import { type Recording, downloadJson, makeRecording, parseRecording } from "../recording";
 import { SceneView, STATE_COLORS } from "../render/scene";
 import { fingerprint } from "../sim/fingerprint";
+import type { Cell } from "../sim/grid";
 import { productivity, TIME_GROUPS } from "../sim/productivity";
 import { describeTask, jobTaskId, Simulation } from "../sim/simulation";
 import { DT, type DecisionRequest, type EventKind, type Machine, type SimEvent } from "../sim/types";
@@ -35,10 +36,10 @@ const PRESETS = [
 ];
 
 const TOOL_HINTS: Record<Tool, string> = {
-  select: "Click a machine to inspect it. Drag to orbit, right-drag to pan, scroll to zoom.",
-  person: "Click the ground to put a worker on site. The fleet only knows once a sensor sees them.",
-  debris: "Click a road to drop a rock. Machines must detect it before they can plan around it.",
-  break: "Click a machine to break it down (click again to repair).",
+  select: "Click a machine to inspect it. Drag to orbit, right-drag to pan, scroll to zoom. Sabotage: drag 👷 🪨 🔧 onto the map.",
+  person: "Click the ground (or drag 👷 onto the map) to put a worker on site. The fleet only knows once a sensor sees them.",
+  debris: "Click a road (or drag 🪨 onto it) to drop a rock. Machines must detect it before they can plan around it.",
+  break: "Click a machine (or drag 🔧 onto it) to break it down. Again to repair.",
 };
 
 const STATE_LABEL: Record<string, string> = {
@@ -84,6 +85,7 @@ export class App {
     modeBadge: h("span.badge.live", "LIVE"),
     pauseBtn: h("button.btn.small", "Pause"),
     speedSeg: h("div.seg"),
+    skipBtn: h("button.btn", { title: "Fast-forward one minute of site time now (stops early if the operator is needed)" }, "⏭ 1 min"),
     plannerSeg: h("div.seg"),
     engineSeg: h("div.seg"),
     prompt: h("textarea.prompt", { placeholder: "Tell the site what to do…", maxlength: 600, "aria-label": "Mission for the fleet" }) as HTMLTextAreaElement,
@@ -125,13 +127,14 @@ export class App {
 
   private buildLayout(): void {
     const el = this.el;
-    const speeds = [0.5, 1, 2, 4, 8];
+    const speeds = [0.5, 1, 2, 4, 8, 16, 32];
     for (const s of speeds) {
       const b = h("button", { on: { click: () => this.setSpeed(s) } }, `${s}×`);
       b.dataset.speed = String(s);
       el.speedSeg.append(b);
     }
     el.pauseBtn.addEventListener("click", () => this.togglePause());
+    el.skipBtn.addEventListener("click", () => this.skip(60));
 
     const plannerModes: Array<[PlannerMode, string, string]> = [
       ["auto", "Auto", "Use the LLM planner if the server has an API key, otherwise the offline parser"],
@@ -162,7 +165,7 @@ export class App {
       h("div.group", h("label", "Planner"), el.plannerSeg),
       h("div.group", h("label", "Decisions"), el.engineSeg),
       el.healthNote,
-      h("div.group", el.pauseBtn, el.speedSeg, el.clock),
+      h("div.group", el.pauseBtn, el.speedSeg, el.skipBtn, el.clock),
       h(
         "div.group",
         h("button.btn.small", { title: "Scripted tour with captions", on: { click: () => this.startShowcase() } }, "▶ Showcase"),
@@ -206,6 +209,25 @@ export class App {
     for (const [t, label] of tools) {
       const b = h("button", { on: { click: () => this.setTool(t) } }, label);
       b.dataset.tool = t;
+      if (t !== "select") {
+        b.draggable = true;
+        b.title = "Click, then click the map, or drag it onto the map";
+        b.addEventListener("dragstart", (ev) => {
+          const e = ev as DragEvent;
+          this.dragging = t;
+          e.dataTransfer?.setData("text/plain", t);
+          if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
+          // A big emoji as the drag image reads better over the 3D view than the button.
+          const ghost = h("div.drag-ghost", label.split(" ")[0]!);
+          document.body.append(ghost);
+          e.dataTransfer?.setDragImage(ghost, 22, 22);
+          setTimeout(() => ghost.remove(), 0);
+        });
+        b.addEventListener("dragend", () => {
+          this.dragging = null;
+          this.view.hover(null);
+        });
+      }
       el.toolBtns.append(b);
     }
     el.toolBtns.append(
@@ -371,24 +393,71 @@ export class App {
       down = null;
       if (this.replay) return this.toast("Replaying a recording: interaction is disabled. Reset to take control.");
       const { cell, machineId } = this.view.pick(e.clientX, e.clientY);
-      switch (this.tool) {
-        case "select":
-          this.select(machineId);
-          break;
-        case "person":
-          if (cell && this.sim.truth.passable(cell.x, cell.y)) this.sim.enqueue({ type: "spawnPerson", cell });
-          break;
-        case "debris":
-          if (cell && this.sim.truth.passable(cell.x, cell.y)) this.sim.enqueue({ type: "placeDebris", cell });
-          break;
-        case "break": {
-          if (!machineId) return;
-          const m = this.sim.machine(machineId)!;
-          this.sim.enqueue({ type: m.broken ? "repairMachine" : "breakMachine", machineId });
-          break;
-        }
+      if (this.tool === "select") this.select(machineId);
+      else this.applyTool(this.tool, cell, machineId);
+    });
+
+    // Drag and drop from the toolbar: drag a rock onto a road, a worker onto the site,
+    // or the wrench onto a machine. Same commands as clicking with the tool.
+    // Listen on the whole view, not just the canvas: machine labels sit on top of it, and
+    // a wrench dropped on a truck's label should still hit the truck.
+    const view = this.el.view as HTMLElement;
+    const overPanel = (e: Event) => !!(e.target as HTMLElement).closest?.(".toolbar, .layers, .hud, .legend, .operator");
+    view.addEventListener("dragover", (e) => {
+      const tool = this.dragging;
+      if (!tool || overPanel(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      const { cell, machineId } = this.view.pick(e.clientX, e.clientY);
+      if (tool === "break") {
+        const m = machineId ? this.sim.machine(machineId) : undefined;
+        this.view.hover(m ? m.cell : cell, m ? 0xffd34d : 0xff4d4f);
+      } else {
+        const ok = cell && this.sim.truth.passable(cell.x, cell.y);
+        this.view.hover(cell, ok ? (tool === "person" ? 0xff6b1a : 0xffffff) : 0xff4d4f);
       }
     });
+    view.addEventListener("dragleave", (e) => {
+      if (e.target === canvas) this.view.hover(null);
+    });
+    view.addEventListener("drop", (e) => {
+      const tool = this.dragging;
+      this.dragging = null;
+      this.view.hover(null);
+      if (!tool || overPanel(e)) return;
+      e.preventDefault();
+      if (this.replay) return this.toast("Replaying a recording: interaction is disabled. Reset to take control.");
+      const { cell, machineId } = this.view.pick(e.clientX, e.clientY);
+      this.applyTool(tool, cell, machineId);
+    });
+  }
+
+  /** Tool being dragged from the toolbar, if any. */
+  private dragging: Exclude<Tool, "select"> | null = null;
+
+  /** Put a worker, a rock or a breakdown where the user pointed. Returns false if the spot doesn't take it. */
+  private applyTool(tool: Exclude<Tool, "select">, cell: Cell | null, machineId: string | null): boolean {
+    switch (tool) {
+      case "person":
+      case "debris": {
+        if (!cell || !this.sim.truth.passable(cell.x, cell.y)) {
+          this.toast(tool === "debris" ? "Drop the rock on open ground or a road." : "Put the worker on open ground or a road.");
+          return false;
+        }
+        this.sim.enqueue(tool === "person" ? { type: "spawnPerson", cell } : { type: "placeDebris", cell });
+        return true;
+      }
+      case "break": {
+        if (!machineId) {
+          this.toast("Drop the wrench on a machine to break it (or on a broken one to repair it).");
+          return false;
+        }
+        const m = this.sim.machine(machineId)!;
+        this.sim.enqueue({ type: m.broken ? "repairMachine" : "breakMachine", machineId });
+        this.toast(m.broken ? `${m.name} repaired.` : `${m.name} broke down. Its work goes back to the auction.`);
+        return true;
+      }
+    }
   }
 
   private bindKeys(): void {
@@ -401,6 +470,7 @@ export class App {
       else if (e.key === "Escape") this.select(null);
       else if (e.key === "s") this.toggleLayer("sensors");
       else if (e.key === "f") this.toggleLayer("freshness");
+      else if (e.key === "n") this.skip(60);
     });
   }
 
@@ -499,6 +569,71 @@ export class App {
 
   // ------------------------------------------------------------------ loop
 
+  /**
+   * One simulation tick with everything that drives it: the showcase script, replayed
+   * commands, the AI host. Returns false when a replay has reached its end.
+   */
+  private tickOnce(): boolean {
+    this.director.update(this.sim.seconds, this.directorApi());
+    if (this.replay) {
+      const { rec } = this.replay;
+      while (this.replay.index < rec.commands.length && rec.commands[this.replay.index]!.tick <= this.sim.tick) {
+        this.sim.enqueue(rec.commands[this.replay.index++]!.command);
+      }
+      if (this.sim.tick >= rec.endTick) {
+        this.paused = true;
+        const hash = fingerprint(this.sim);
+        this.toast(
+          !rec.endHash
+            ? "Replay finished. Reset to take control."
+            : hash === rec.endHash
+              ? `Replay finished and matches the original run exactly (state ${hash}). Reset to take control.`
+              : `Replay finished but diverged from the original (${hash} ≠ ${rec.endHash}): it was recorded with a different build, or edited.`,
+        );
+        this.refreshControls();
+        return false;
+      }
+    }
+    if (this.director.active) this.autoOperator();
+    this.host.pump();
+    this.sim.step();
+    return true;
+  }
+
+  /**
+   * Fast-forward: run `seconds` of simulated time right now, as fast as the CPU allows.
+   * It stops early when something needs the operator (a hand-over, a stall), so skipping
+   * never hides a question. Decisions from remote AI engines arrive later, in real time:
+   * machines waiting on one simply stay stopped while time skips.
+   */
+  skip(seconds: number): void {
+    if (this.planning) return this.toast("Wait for the planner to finish first.");
+    const start = this.sim.tick;
+    const end = start + Math.round(seconds / DT);
+    const stalledBefore = this.sim.tasks.filter((t) => t.note.startsWith("stalled")).length;
+    let reason = "";
+    while (this.sim.tick < end) {
+      if (!this.tickOnce()) break;
+      if (this.sim.operatorRequests().length && !this.director.active) {
+        reason = "a machine is asking for the operator";
+        break;
+      }
+      if (this.sim.tasks.filter((t) => t.note.startsWith("stalled")).length > stalledBefore) {
+        reason = "a task stalled";
+        break;
+      }
+      if (this.sim.mission?.doneTick === this.sim.tick - 1) {
+        reason = "the mission finished";
+        break;
+      }
+    }
+    this.view.snapshot();
+    this.acc = 0;
+    const jumped = (this.sim.tick - start) * DT;
+    this.toast(`Skipped ${jumped.toFixed(0)} s${reason ? `, stopped early: ${reason}` : ""}.`);
+    this.refreshLive();
+  }
+
   private frame(now: number): void {
     const dt = Math.min(0.25, (now - this.last) / 1000);
     this.last = now;
@@ -506,29 +641,7 @@ export class App {
     let steps = 0;
     while (this.acc >= DT && steps < 60) {
       this.view.snapshot();
-      this.director.update(this.sim.seconds, this.directorApi());
-      if (this.replay) {
-        const { rec } = this.replay;
-        while (this.replay.index < rec.commands.length && rec.commands[this.replay.index]!.tick <= this.sim.tick) {
-          this.sim.enqueue(rec.commands[this.replay.index++]!.command);
-        }
-        if (this.sim.tick >= rec.endTick) {
-          this.paused = true;
-          const hash = fingerprint(this.sim);
-          this.toast(
-            !rec.endHash
-              ? "Replay finished. Reset to take control."
-              : hash === rec.endHash
-                ? `Replay finished and matches the original run exactly (state ${hash}). Reset to take control.`
-                : `Replay finished but diverged from the original (${hash} ≠ ${rec.endHash}): it was recorded with a different build, or edited.`,
-          );
-          this.refreshControls();
-          break;
-        }
-      }
-      if (this.director.active) this.autoOperator();
-      this.host.pump();
-      this.sim.step();
+      if (!this.tickOnce()) break;
       this.acc -= DT;
       steps++;
     }
@@ -593,8 +706,8 @@ export class App {
     const note = this.el.healthNote;
     if (!hl) {
       note.className = "badge warn";
-      note.textContent = "AI server offline · offline mode";
-      note.title = "No API server reachable. The offline planner and rule engine run entirely in your browser.";
+      note.textContent = "Offline mode";
+      note.title = "AI server offline. The offline planner and rule engine run entirely in your browser.";
     } else {
       const parts = [hl.claude ? `Claude ✓` : "Claude ✗", hl.jev ? "Jev ✓" : "Jev ✗"];
       note.className = `badge ${hl.claude ? "live" : "warn"}`;
