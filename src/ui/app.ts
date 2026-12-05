@@ -228,6 +228,8 @@ export class App {
     view: h("div.view"),
     toolBtns: h("div.tools"),
     dustBtn: h("button.dust-btn", { title: "Weather: airborne dust shortens every sensor's reach (key w)" }, "🌫 Clear"),
+    rainBtn: h("button.dust-btn", { title: "Rain: wet roads need longer to stop, sensors see less (key g)" }, "🌧 Dry"),
+    nightBtn: h("button.dust-btn", { title: "Night: cameras lose reach, headlights on (key k)" }, "☀ Day"),
     waterBtn: h("button.water-btn", { title: "A manned water truck on the main road: the fleet only knows its GPS position (key m)" }, "🚚 Manned truck"),
     driveHud: h("div.drive-hud", { style: { display: "none" } }),
     blastHud: h("div.blast-hud", { style: { display: "none" } }),
@@ -384,10 +386,14 @@ export class App {
       el.toolBtns.append(b);
     }
     el.dustBtn.addEventListener("click", () => this.cycleDust());
+    el.rainBtn.addEventListener("click", () => this.cycleRain());
+    el.nightBtn.addEventListener("click", () => this.toggleNight());
     el.waterBtn.addEventListener("click", () => this.toggleWater());
     el.toolBtns.append(
       h("button", { title: "Everyone leaves the site", on: { click: () => this.sim.enqueue({ type: "removePeople" }) } }, "Clear people"),
       el.dustBtn,
+      el.rainBtn,
+      el.nightBtn,
       el.waterBtn,
     );
     const layerDefs: Array<[keyof SceneView["layers"], string]> = [
@@ -711,7 +717,7 @@ export class App {
     const fov = m.spec.sensorFov >= Math.PI * 2 - 1e-6 ? "360°" : `${Math.round((m.spec.sensorFov * 180) / Math.PI)}°`;
     const full = m.spec.sensorRange * CELL_METERS;
     const reach = Math.round(full * this.sim.sensorFactor(m));
-    const range = reach < full ? `${reach} of ${full} m (dust)` : `${full} m`;
+    const range = reach < full ? `${reach} of ${full} m (weather)` : `${full} m`;
     const title = `${m.id}'s eye · ${range} · ${fov}${m.spec.flies ? " · looking down" : " · needs line of sight"}`;
     if (el.eyeTitle.textContent !== title) el.eyeTitle.textContent = title;
     const rec = this.sim.world.lastScans.get(m.id);
@@ -947,6 +953,8 @@ export class App {
       else if (e.key === "e") this.toggleLayer("eye");
       else if (e.key === "b") this.toggleLayer("belief");
       else if (e.key === "w") this.cycleDust();
+      else if (e.key === "g") this.cycleRain();
+      else if (e.key === "k") this.toggleNight();
       else if (e.key === "y" && this.view.selected) this.askWhy(this.view.selected);
       else if (e.key === "n") this.skip(60);
     });
@@ -1422,7 +1430,7 @@ export class App {
       ["Job", m.job],
       ["Thinking", m.thought],
       ["Radio", m.radio ? "connected" : "LOST"],
-      ["Dust", e.dust ? `${Math.round(e.dust * 100)}%` : "clear air"],
+      ["Weather", [e.dust ? `dust ${Math.round(e.dust * 100)}%` : "", e.rain ? `rain ${Math.round(e.rain * 100)}%` : "", e.night ? "night" : ""].filter(Boolean).join(", ") || "clear, daylight"],
       ["True distance", e.trueDistanceM === null ? "–" : `${e.other} at ${e.trueDistanceM} m`],
       ["Last decision", e.lastDecision ?? "none yet"],
     ];
@@ -1669,6 +1677,21 @@ export class App {
     this.sim.enqueue({ type: "setDust", level: levels[(i + 1) % levels.length]! });
   }
 
+  /** Rain: dry -> rain -> downpour -> dry. */
+  private cycleRain(): void {
+    if (this.replay) return this.toast("Reset to leave replay mode first.");
+    if (this.challenge) return this.toast("The weather is fixed during the challenge.");
+    const levels = [0, 0.4, 0.8];
+    const i = levels.findIndex((l) => Math.abs(l - this.sim.rain) < 0.01);
+    this.sim.enqueue({ type: "setWeather", rain: levels[(i + 1) % levels.length]! });
+  }
+
+  private toggleNight(): void {
+    if (this.replay) return this.toast("Reset to leave replay mode first.");
+    if (this.challenge) return this.toast("The weather is fixed during the challenge.");
+    this.sim.enqueue({ type: "setWeather", night: !this.sim.night });
+  }
+
   private toggleWater(): void {
     if (this.replay) return this.toast("Reset to leave replay mode first.");
     if (this.challenge) return this.toast("No traffic changes during the challenge.");
@@ -1762,6 +1785,13 @@ export class App {
     const b = this.el.dustBtn;
     if (b.textContent !== label) b.textContent = label;
     b.classList.toggle("on", d > 0);
+    const r = this.sim.rain;
+    const rl = r <= 0 ? "🌧 Dry" : r < 0.6 ? "🌧 Rain" : "🌧 Downpour";
+    if (this.el.rainBtn.textContent !== rl) this.el.rainBtn.textContent = rl;
+    this.el.rainBtn.classList.toggle("on", r > 0);
+    const nl = this.sim.night ? "🌙 Night" : "☀ Day";
+    if (this.el.nightBtn.textContent !== nl) this.el.nightBtn.textContent = nl;
+    this.el.nightBtn.classList.toggle("on", this.sim.night);
   }
 
   private refreshLive(): void {
@@ -2512,7 +2542,7 @@ export class App {
       h("p", h("b", "Two speeds of thinking. "), "The mission planner (System 2) is an LLM that outputs a typed task graph via structured outputs. A strict schema plus a semantic validator (routes, capacities, materials, dependencies) rejects bad plans and feeds the errors back for repair. Per-machine decisions (System 1) are small typed questions answered by a rule engine, Claude, or a dedicated decision model like Jev, each with a confidence. Below a threshold the question goes to a remote operator."),
       h("p", h("b", "No AI in the control loop. "), "Work is allocated by a contract-net auction, paths by A* on the fleet's shared map, traffic by cell reservations and one-lane corridor locks with deadlock breaking. A deterministic safety layer stops machines near perceived people and always overrides."),
       h("p", h("b", "Honest perception. "), "Machines never read ground truth for dynamic things. Sensors have range, field of view, occlusion, noise, misclassification and ghosts; detections from every machine (and the drone) are fused into shared tracks. The machine's-eye view (E) shows one machine's raw detections next to the truth; the fleet's-belief view (B) shows the whole map as the fleet knows it."),
-      h("p", h("b", "Degrading safely. "), "Dust shortens sensor reach, so machines slow to stop within what they can still see. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."),
+      h("p", h("b", "Degrading safely. "), "Dust, rain and darkness shorten sensor reach, and wet roads lengthen the stop zone, so machines slow to stop within what they can still see. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."),
       h("p", h("b", "Business case. "), "The same work costed two ways: autonomous, as measured in this run (one remote operator, the kit per machine-hour), and manned (a driver per machine, with part of the shift lost to breaks and changeovers). Fuel is estimated from each machine's time working, driving and idling. Every assumption is editable on the tab."),
       h("p", h("b", "Black box. "), "Every emergency stop, incident and near miss saves a snapshot of what that machine knew and did, including people within sensor range that no sensor had picked up. A clip rewinds the run to 15 s before and replays it through the machine's eye; since the snapshot is part of the deterministic state, the replay reaches the same entry."),
       h("p", h("b", "Rounded turns. "), "Machines drive cell centre to cell centre, which is what safety, reservations and replays use. On screen, each corner of a path is drawn as a short curve and the machine points along it, so turns look like a vehicle's, not a pivot; the drawn position is never more than about a quarter of a cell from the simulated one."),

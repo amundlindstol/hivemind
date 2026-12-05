@@ -8,7 +8,7 @@ import { CSS2DObject, CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer
 import { type Cell, Terrain, cellKey } from "../sim/grid";
 import type { Simulation } from "../sim/simulation";
 import type { Machine, MachineState } from "../sim/types";
-import { type MachineModel, buildCrusher, buildMachineModel, buildPerson, buildWorkshop } from "./models";
+import { type MachineModel, buildCrusher, buildHeadlights, buildMachineModel, buildPerson, buildWorkshop, setLampsBright } from "./models";
 import { roundedLine, roundedPose } from "./smoothing";
 import { type TerrainView, buildBoulders, createTerrain, elevation } from "./terrain";
 
@@ -80,6 +80,8 @@ interface MachineView {
   shownHeading: number;
   /** A soft spot on the ground under a flying machine, so its position reads from above. */
   groundShadow?: THREE.Mesh;
+  /** Lamps and a pool of light on the ground, shown at night (ground machines). */
+  headlights?: THREE.Group;
 }
 
 export interface PickResult {
@@ -122,6 +124,11 @@ export class SceneView {
   /** Airborne dust: tinted fog plus drifting particles, both scaled by sim.dust. */
   private readonly dustPoints: THREE.Points;
   private dustShown = -1;
+  /** Rain streaks, and the lights that dim at night. */
+  private readonly rainLines: THREE.LineSegments;
+  private readonly hemi: THREE.HemisphereLight;
+  private readonly sun: THREE.DirectionalLight;
+  private weatherKey = "";
 
   constructor(
     private readonly container: HTMLElement,
@@ -147,6 +154,8 @@ export class SceneView {
     this.scene.fog = new THREE.Fog(0x1b2027, 60, 120);
     this.dustPoints = makeDust();
     this.scene.add(this.dustPoints);
+    this.rainLines = makeRain();
+    this.scene.add(this.rainLines);
 
     this.camera = new THREE.PerspectiveCamera(38, 1, 0.1, 400);
     this.camera.position.set(24, 30, 50);
@@ -160,8 +169,10 @@ export class SceneView {
     this.controls.update();
 
     const hemi = new THREE.HemisphereLight(0xcfe3ff, 0x4a3f30, 1.1);
+    this.hemi = hemi;
     this.scene.add(hemi);
     const sun = new THREE.DirectionalLight(0xfff1d6, 2.2);
+    this.sun = sun;
     sun.position.set(10, 40, -10);
     sun.target.position.set(24, 0, 16);
     sun.castShadow = true;
@@ -370,6 +381,12 @@ export class SceneView {
     );
     sensor.renderOrder = 3;
     this.scene.add(sensor);
+    let headlights: THREE.Group | undefined;
+    if (!m.spec.flies) {
+      headlights = buildHeadlights();
+      headlights.visible = this.sim.night;
+      model.root.add(headlights);
+    }
 
     this.machineViews.set(m.id, {
       model,
@@ -381,6 +398,7 @@ export class SceneView {
       wheelSpin: 0,
       shownHeading: m.heading,
       groundShadow,
+      headlights,
     });
   }
 
@@ -454,16 +472,56 @@ export class SceneView {
   }
 
   /** The machine the eye view looks through, if the layer is on and one is selected. */
+  /** Sky, fog and lights for dust, rain and night together. */
+  private updateWeather(dt: number): void {
+    const { dust: d, rain: r, night } = this.sim;
+    const key = `${d}:${r}:${night}`;
+    if (key !== this.weatherKey) {
+      this.weatherKey = key;
+      const fog = this.scene.fog as THREE.Fog;
+      const bg = this.scene.background as THREE.Color;
+      bg.setHex(night ? NIGHT_SKY : CLEAR_SKY)
+        .lerp(new THREE.Color(DUST_COLOR), d * (night ? 0.2 : 0.55))
+        .lerp(new THREE.Color(night ? NIGHT_RAIN : RAIN_COLOR), r * 0.5);
+      fog.color.copy(bg);
+      fog.near = Math.min(60 - 48 * d, 60 - 35 * r, night ? 30 : 60);
+      fog.far = Math.min(120 - 72 * d, 120 - 55 * r, night ? 85 : 120);
+      // Overcast and night dim the sun; at night a faint blue moon and the machines' own lights.
+      const overcast = 1 - (night ? 0.2 : 0.45) * r;
+      this.hemi.intensity = (night ? 0.6 : 1.1) * overcast;
+      this.hemi.color.setHex(night ? 0x6f86b8 : 0xcfe3ff);
+      this.sun.intensity = (night ? 1.0 : 2.2) * overcast;
+      this.sun.color.setHex(night ? 0x9fb4e0 : 0xfff1d6);
+      setLampsBright(night);
+      for (const v of this.machineViews.values()) if (v.headlights) v.headlights.visible = night;
+      (this.rainLines.material as THREE.LineBasicMaterial).opacity = 0.18 + 0.4 * r;
+      this.rainLines.visible = r > 0;
+      this.rainLines.geometry.setDrawRange(0, Math.round(RAIN_DROPS * Math.max(0.25, r)) * 2);
+    }
+    if (this.rainLines.visible) {
+      // Fall, slant with the wind, and wrap.
+      const pos = this.rainLines.geometry.getAttribute("position") as THREE.BufferAttribute;
+      const a = pos.array as Float32Array;
+      const fall = dt * 14;
+      for (let i = 0; i < a.length; i += 6) {
+        let y = a[i + 1]! - fall;
+        let x = a[i]! + fall * 0.12;
+        if (y < -0.5) y += 9;
+        if (x > 49) x -= 50;
+        a[i] = x;
+        a[i + 1] = y;
+        a[i + 3] = x + 0.05;
+        a[i + 4] = y + 0.45;
+      }
+      pos.needsUpdate = true;
+    }
+  }
+
   private updateDust(dt: number): void {
+    this.updateWeather(dt);
     const d = this.sim.dust;
     if (d !== this.dustShown) {
       this.dustShown = d;
-      const fog = this.scene.fog as THREE.Fog;
-      const bg = this.scene.background as THREE.Color;
-      bg.setHex(CLEAR_SKY).lerp(new THREE.Color(DUST_COLOR), d * 0.55);
-      fog.color.copy(bg);
-      fog.near = 60 - 48 * d;
-      fog.far = 120 - 72 * d;
       (this.dustPoints.material as THREE.PointsMaterial).opacity = 0.55 * d;
       this.dustPoints.visible = d > 0;
     }
@@ -570,7 +628,9 @@ export class SceneView {
     const fog = this.scene.fog;
     // The camera's own view: clear air, or dust that hides things past its reduced reach.
     const reach = m.spec.sensorRange * this.sim.sensorFactor(m);
-    this.scene.fog = this.sim.dust > 0 ? new THREE.Fog(DUST_COLOR, reach * 0.35, reach * 1.05) : null;
+    const { dust, rain, night } = this.sim;
+    const veil = dust > 0 ? DUST_COLOR : rain > 0 ? (night ? NIGHT_RAIN : RAIN_COLOR) : NIGHT_SKY;
+    this.scene.fog = dust > 0 || rain > 0 || night ? new THREE.Fog(veil, reach * 0.35, reach * 1.05) : null;
     this.renderer.setScissorTest(true);
     this.renderer.setScissor(left, bottom, w, hgt);
     this.renderer.setViewport(left, bottom, w, hgt);
@@ -958,6 +1018,28 @@ export class SceneView {
 
 const CLEAR_SKY = 0x1b2027;
 const DUST_COLOR = 0x9a8562;
+const NIGHT_SKY = 0x080b12;
+const RAIN_COLOR = 0x56606b;
+const NIGHT_RAIN = 0x161b22;
+const RAIN_DROPS = 2600;
+
+function makeRain(): THREE.LineSegments {
+  const a = new Float32Array(RAIN_DROPS * 6);
+  let seed = 11;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < RAIN_DROPS; i++) {
+    const x = rnd() * 50 - 1;
+    const y = rnd() * 9 - 0.5;
+    const z = rnd() * 34 - 1;
+    a.set([x, y, z, x + 0.05, y + 0.45, z], i * 6);
+  }
+  const geo = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(a, 3));
+  const mat = new THREE.LineBasicMaterial({ color: 0xb8c8dc, transparent: true, opacity: 0, depthWrite: false });
+  const lines = new THREE.LineSegments(geo, mat);
+  lines.frustumCulled = false;
+  lines.visible = false;
+  return lines;
+}
 
 function makeDust(): THREE.Points {
   const n = 1400;

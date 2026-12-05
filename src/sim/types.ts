@@ -273,6 +273,8 @@ export type Command =
   | { type: "repairMachine"; machineId: string }
   /** Airborne dust, 0 (clear) to 1 (heavy): shortens sensor range; the fleet slows to match. */
   | { type: "setDust"; level: number }
+  /** Rain 0..1 and night: sensors see less, wet roads need longer to stop. */
+  | { type: "setWeather"; rain?: number; night?: boolean }
   | { type: "setComms"; machineId: string; seconds: number }
   | { type: "setManned"; on: boolean }
   | { type: "takeControl"; machineId: string; on: boolean }
@@ -340,5 +342,7 @@ export interface BlackBoxEntry {
   /** People really within its sensor range that no track was within 1.5 m of. */
   unseen: Array<{ id: string; distanceM: number }>;
   dust: number;
+  rain: number;
+  night: boolean;
   lastDecision: string | null;
 }

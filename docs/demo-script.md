@@ -94,6 +94,9 @@ confirms the replay reproduced the original state exactly.
 - **🌫 Weather** (`w` twice for heavy dust): sensors reach less, so the fleet drives
   at the speed that lets it stop within what it can still see. The event log says
   by how much; the eye view fogs out.
+- **🌙 Night, then 🌧 twice** (`k`, `g`, `g`): a wet night. Headlights come on,
+  rain falls, the stop zone grows to 14 m and the task card says "slowed: rain and
+  darkness, machines at 37% speed". Press `k` again for daylight.
 - **📡 Radio loss** on a moving truck: it stops in the cell it holds, its trip goes
   back to the auction, and 30 s later it rejoins.
 - **💰 Business case** at the end of a haul: cost per tonne against a manned

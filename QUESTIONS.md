@@ -298,3 +298,17 @@ loader 26/18/5, excavator 24/14/4. Fuel is the same in both columns.
   that autonomy drives faster or more economically).
 - **Questions:** what kit cost and operator ratio should a pitch to a customer
   use? Would NOK and Norwegian wages be better for the audience?
+
+## 25. Rain and night
+
+Rain (0–100%) takes up to 15% of a ground machine's sensor reach (30% for the
+drone), lengthens the stop zone by up to 30% and cuts top speed by up to 15%.
+Night takes 20% of a ground machine's reach (15% for the drone: lidar and
+thermal work in the dark) and doesn't change grip. Reach never drops below 20%,
+speed never below 25%.
+
+- **Default:** one combined model for all ground machines; no wet-road slip on
+  ramps, no wipers or sensor cleaning, no time of day (night is a switch).
+- **Questions:** would a day–night cycle over a long shift be worth it (the
+  business case could then count night shifts)? Should heavy rain close the
+  ramps, as some sites do?

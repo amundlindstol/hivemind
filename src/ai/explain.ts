@@ -146,8 +146,11 @@ export function machineFacts(sim: Simulation, id: string): Fact[] {
     if (nearest) facts.push({ kind: "safety", text: `Shared map: ${nearest.cls} track ${nearest.id} ${(nearest.d * CELL_METERS).toFixed(0)} m away (confidence ${Math.round(nearest.conf * 100)}%). It stops for a person within ${(2.2 * CELL_METERS).toFixed(0)} m ahead.` });
     if (Number.isFinite(m.proximity)) facts.push({ kind: "safety", text: `Its 360° proximity sensor has a return ${(m.proximity * CELL_METERS).toFixed(0)} m away.` });
   }
-  if (sim.dust > 0) {
-    facts.push({ kind: "weather", text: `Dust ${Math.round(sim.dust * 100)}%: its sensors reach ${Math.round(m.spec.sensorRange * sim.sensorFactor(m) * CELL_METERS)} of ${m.spec.sensorRange * CELL_METERS} m, so it runs at ${Math.round(sim.sightSpeedFactor(m) * 100)}% speed to stop within what it sees.` });
+  if (sim.dust > 0 || sim.rain > 0 || sim.night) {
+    const what = [sim.dust > 0 && `dust ${Math.round(sim.dust * 100)}%`, sim.rain > 0 && `rain ${Math.round(sim.rain * 100)}%`, sim.night && "night"].filter(Boolean).join(", ");
+    const wet = sim.rain > 0 ? ` On wet roads it needs ${Math.round(sim.stopDistance() * CELL_METERS)} m to stop.` : "";
+    const speed = m.spec.flies ? 1 : sim.sightSpeedFactor(m) * sim.tractionFactor();
+    facts.push({ kind: "weather", text: `${what[0]!.toUpperCase()}${what.slice(1)}: its sensors reach ${Math.round(m.spec.sensorRange * sim.sensorFactor(m) * CELL_METERS)} of ${m.spec.sensorRange * CELL_METERS} m.${wet} It runs at ${Math.round(speed * 100)}% speed to stop within what it sees.` });
   }
 
   // Its last decision (System 1) and recent events about it.

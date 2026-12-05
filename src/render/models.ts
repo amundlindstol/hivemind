@@ -39,6 +39,52 @@ const MATS = {
   rotor: new THREE.MeshStandardMaterial({ color: 0xcfd6dd, transparent: true, opacity: 0.35, side: THREE.DoubleSide }),
 };
 
+/** Night: lamps glow brighter so the machines read in the dark. */
+export function setLampsBright(on: boolean): void {
+  MATS.light.emissiveIntensity = on ? 3 : 0.6;
+}
+
+let poolTexture: THREE.CanvasTexture | null = null;
+/** A soft cone of light on the ground in front of a machine, for night. Faces +X like the models. */
+export function buildHeadlights(): THREE.Group {
+  if (!poolTexture) {
+    const c = document.createElement("canvas");
+    c.width = 128;
+    c.height = 64;
+    const g = c.getContext("2d")!;
+    const grad = g.createRadialGradient(8, 32, 2, 8, 32, 120);
+    grad.addColorStop(0, "rgba(255,240,200,0.95)");
+    grad.addColorStop(0.45, "rgba(255,230,180,0.35)");
+    grad.addColorStop(1, "rgba(255,220,160,0)");
+    g.fillStyle = grad;
+    g.beginPath();
+    g.moveTo(0, 26);
+    g.lineTo(128, 0);
+    g.lineTo(128, 64);
+    g.lineTo(0, 38);
+    g.closePath();
+    g.fill();
+    poolTexture = new THREE.CanvasTexture(c);
+    poolTexture.colorSpace = THREE.SRGBColorSpace;
+  }
+  const group = new THREE.Group();
+  const pool = new THREE.Mesh(
+    new THREE.PlaneGeometry(4.2, 2.1),
+    new THREE.MeshBasicMaterial({ map: poolTexture, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.85 }),
+  );
+  pool.rotation.x = -Math.PI / 2;
+  pool.position.set(0.7 + 2.1, 0.08, 0);
+  pool.renderOrder = 3;
+  group.add(pool);
+  for (const z of [-0.32, 0.32]) {
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), new THREE.MeshBasicMaterial({ color: 0xfff4d8 }));
+    lamp.position.set(0.72, 0.55, z);
+    group.add(lamp);
+  }
+  group.visible = false;
+  return group;
+}
+
 export const MATERIAL_COLORS: Record<string, number> = { gravel: PALETTE.gravel, sand: PALETTE.sand, rock: PALETTE.rock };
 
 function box(w: number, h: number, d: number, m: THREE.Material, x = 0, y = 0, z = 0): THREE.Mesh {

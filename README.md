@@ -97,7 +97,7 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
   Fuel is estimated from time in each state at typical rates per machine class.
 - **🛑 Black box** (tab): a flight recorder for safety. Every emergency stop,
   incident and near miss (a moving machine within 7 m of a person, by ground truth)
-  saves what that machine knew and did: speed, state, job, reasoning, radio, dust,
+  saves what that machine knew and did: speed, state, job, reasoning, radio, weather,
   what its sensors had nearby, which people within range were on no sensor, and its
   last decision. "Replay the 15 s before" rewinds the run and follows the machine
   through its eye to 5 s after; "Share clip" copies a link that replays the run and
@@ -151,6 +151,13 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
   noisier, so the fleet slows down to always stop within what it can see. Clear,
   dusty (40%) or heavy (80%); the map hazes over, sensor cones shrink and the
   machine's eye fogs out at its reduced reach.
+- **🌧 Rain** (key `g`) and **🌙 Night** (key `k`): rain blurs the sensors, adds false
+  returns and makes roads slippery, so the stop zone grows (11 m dry, up to 14 m in
+  a downpour) and top speed drops. At night the cameras lose a fifth of their reach
+  (lidar doesn't care); the view goes moonlit and the machines drive on headlights.
+  They stack with dust: a wet night runs at about 37% speed, every effect at once
+  at the 25% floor. The task card says why the fleet is slow; the black box records
+  the weather at every event.
 - **Why?** (key `y`): select a machine and ask why it's doing what it's doing. The
   answer is built from facts read off its typed state (job, the cell it waits for and
   who holds it, safety tracks, link, weather, last decision) and cites them; open
@@ -240,7 +247,7 @@ tests/           vitest: determinism, safety, recovery, planning, validation, se
 
 ```bash
 npm test                     # unit + scenario tests
-npm run fuzz -- 60           # 60 seeds of random people, debris, breakdowns, dust, radio loss, blasts, faults, takeovers and mission changes
+npm run fuzz -- 60           # 60 seeds of random people, debris, breakdowns, dust, rain, night, radio loss, blasts, faults, takeovers and mission changes
 FUZZ_SITE=mine npm run fuzz -- 60   # the same on the open-cut mine
 npm run showcase:headless    # the showcase script without a browser
 npm run eval                 # compare decision engines on labelled cases

@@ -90,7 +90,7 @@ export interface ClearTargetState {
   dynamic: boolean;
 }
 
-const SAFETY = {
+export const SAFETY = {
   stopDistance: 2.2,
   slowDistance: 5,
   frontArc: (75 * Math.PI) / 180,
@@ -138,6 +138,9 @@ export class Simulation {
   readonly recorded: TimedCommand[] = [];
   /** Airborne dust, 0..1 (see setDust). */
   dust = 0;
+  /** Rain, 0..1, and darkness (see setWeather). */
+  rain = 0;
+  night = false;
   private readonly routeStallCache = new Map<string, string | null>();
   /** User-placed debris: cell key -> original terrain (truth only, until perceived). */
   readonly placedDebris = new Map<number, Terrain>();
@@ -264,6 +267,9 @@ export class Simulation {
         break;
       case "breakMachine":
         this.breakMachine(c.machineId);
+        break;
+      case "setWeather":
+        this.setWeather(c.rain, c.night);
         break;
       case "setDust":
         this.setDust(c.level);
@@ -570,8 +576,9 @@ export class Simulation {
     const SLOW = "slowed: ";
     if (!t.note || t.note.startsWith(SLOW)) {
       const truck = this.machines.find((m) => m.kind === "truck");
-      const f = truck ? this.sightSpeedFactor(truck) : 1;
-      const note = t.status === "active" && f < 1 ? `${SLOW}dust, machines at ${Math.round(f * 100)}% speed to stop within sight` : "";
+      const f = truck ? this.sightSpeedFactor(truck) * this.tractionFactor() : 1;
+      const why = [this.dust > 0 && "dust", this.rain > 0 && "rain", this.night && "darkness"].filter(Boolean).join(" and ");
+      const note = t.status === "active" && f < 1 ? `${SLOW}${why || "poor sight"}, machines at ${Math.round(f * 100)}% speed to stop within sight` : "";
       if (t.note !== note) t.note = note;
     }
   }
@@ -1643,7 +1650,7 @@ export class Simulation {
     const top = (loaded ? m.spec.speedLoaded : m.spec.speed) / CELL_METERS;
     const turnFactor = Math.abs(diff) > 1.2 ? 0.15 : Math.abs(diff) > 0.5 ? 0.5 : 1;
     const slow = (this.slowUntil.get(m.id) ?? 0) > this.tick ? 0.35 : 1;
-    const target_v = top * terrainFactor * m.safetyFactor * turnFactor * slow * this.sightSpeedFactor(m);
+    const target_v = top * terrainFactor * m.safetyFactor * turnFactor * slow * this.sightSpeedFactor(m) * this.tractionFactor();
     const accel = 0.35 * DT;
     m.speed = m.speed < target_v ? Math.min(target_v, m.speed + accel) : Math.max(target_v, m.speed - accel * 3);
     const step = Math.max(m.speed * DT, 0.004);
@@ -1848,7 +1855,7 @@ export class Simulation {
       const ang = Math.abs(wrapAngle(Math.atan2(dy, dx) - m.heading));
       // Hysteresis: once stopped, the zone must be clear by a 30% margin to resume.
       const k = m.estopTicks > 0 ? 1.3 : 1;
-      if (d < SAFETY.closeStop * k || (d < SAFETY.stopDistance * k && ang < SAFETY.frontArc * k)) stop = true;
+      if (d < SAFETY.closeStop * k || (d < this.stopDistance() * k && ang < SAFETY.frontArc * k)) stop = true;
     }
     const wasStopped = m.estopTicks > 0;
     let manned: Machine | undefined;
@@ -3039,7 +3046,44 @@ export class Simulation {
 
   /** How far a machine's sensors reach in the dust, as a fraction of their clear-air range. The drone flies above most of it. */
   sensorFactor(m: Machine): number {
-    return 1 - (m.spec.flies ? 0.3 : 0.6) * this.dust;
+    const dust = (m.spec.flies ? 0.3 : 0.6) * this.dust;
+    // Rain scatters lidar and blurs cameras; at night the cameras lose most of their reach (lidar doesn't).
+    const rain = (m.spec.flies ? 0.3 : 0.15) * this.rain;
+    const dark = this.night ? (m.spec.flies ? 0.15 : 0.2) : 0;
+    return Math.max(0.2, 1 - dust - rain - dark);
+  }
+
+  /** Wet roads: braking takes longer, so the stop zone grows with the rain. */
+  stopDistance(): number {
+    return SAFETY.stopDistance * (1 + 0.3 * this.rain);
+  }
+
+  /** Noise in what the sensors report: ghosts and unclassified objects. */
+  private sensorNoise(): number {
+    return Math.max(this.dust, this.rain * 0.6, this.night ? 0.3 : 0);
+  }
+
+  private setWeather(rain: number | undefined, night: boolean | undefined): void {
+    const r = rain === undefined ? this.rain : Math.max(0, Math.min(1, Math.round(rain * 100) / 100));
+    const n = night === undefined ? this.night : night;
+    if (r === this.rain && n === this.night) return;
+    const was = { rain: this.rain, night: this.night };
+    this.rain = r;
+    this.night = n;
+    const truck = this.machines.find((m) => m.kind === "truck");
+    const reach = truck ? ` Truck sensors reach ${(truck.spec.sensorRange * this.sensorFactor(truck) * CELL_METERS).toFixed(0)} m of ${truck.spec.sensorRange * CELL_METERS} m` : "";
+    const speed = truck ? `; the fleet runs at ${Math.round(this.sightSpeedFactor(truck) * this.tractionFactor() * 100)}% speed` : "";
+    if (n !== was.night) this.log(n ? "warning" : "info", n ? `Night: headlights on, cameras lose reach.${reach}${speed}.` : `Daylight.${reach}${speed}.`);
+    if (r !== was.rain)
+      this.log(
+        r > was.rain ? "warning" : "info",
+        r === 0 ? `The rain stopped.${reach}${speed}.` : `Rain ${Math.round(r * 100)}%: wet roads, stop zone ${(this.stopDistance() * CELL_METERS).toFixed(0)} m.${reach}${speed}.`,
+      );
+  }
+
+  /** Grip on wet roads: top speed drops with the rain. */
+  tractionFactor(): number {
+    return 1 - 0.15 * this.rain;
   }
 
   /**
@@ -3047,10 +3091,13 @@ export class Simulation {
    * stop zone, so a person who steps out of the dust is always inside braking range.
    */
   sightSpeedFactor(m: Machine): number {
-    if (this.dust === 0 || m.spec.flies) return 1;
+    if (m.spec.flies) return 1;
+    const f = this.sensorFactor(m);
+    if (f >= 1 && this.rain === 0) return 1;
     const range = m.spec.sensorRange;
-    const reach = range * this.sensorFactor(m);
-    return Math.max(0.25, Math.min(1, (reach - SAFETY.stopDistance) / (range - SAFETY.stopDistance)));
+    const reach = range * f;
+    const stop = this.stopDistance();
+    return Math.max(0.25, Math.min(1, (reach - stop) / (range - SAFETY.stopDistance)));
   }
 
   // -------------------------------------------------------------- perception
@@ -3060,7 +3107,7 @@ export class Simulation {
       // A machine without a radio link still sees, but nothing it sees reaches the shared map.
       if (m.broken || m.commsLost || m.kind === "water") return;
       if ((this.tick + i) % 2 !== 0) return;
-      this.world.scan(m, this.truth, this.people, this.tick, this.rng, this.sensorFactor(m), this.dust);
+      this.world.scan(m, this.truth, this.people, this.tick, this.rng, this.sensorFactor(m), this.sensorNoise());
     });
     this.world.expire(this.tick);
     for (const m of this.machines) {
@@ -3099,6 +3146,8 @@ export class Simulation {
         .filter((p) => near(p.pos) <= range && !this.world.tracks.some((t) => Math.hypot(t.pos.x - p.pos.x, t.pos.y - p.pos.y) < 1.5))
         .map((p) => ({ id: p.id, distanceM: Math.round(near(p.pos) * CELL_METERS) })),
       dust: this.dust,
+      rain: this.rain,
+      night: this.night,
       lastDecision: last ? `${last.request.kind}: ${last.result.choice} (${last.result.provider}, ${Math.round(last.result.confidence * 100)}%) at ${(last.request.tick / 10).toFixed(0)} s` : null,
     });
     if (this.blackbox.length > 300) this.blackbox.shift();

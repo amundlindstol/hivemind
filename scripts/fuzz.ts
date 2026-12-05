@@ -14,7 +14,8 @@ const prompts = [
 const SITE = process.env.FUZZ_SITE === "mine" ? "mine" : "quarry";
 // Ticks a mission may take. The mine's detours (a no-go ramp, the rockfall) make its runs longer;
 // a real stall is caught sooner by the silent-stall check below.
-const LIMIT = Number(process.env.FUZZ_LIMIT ?? (SITE === "mine" ? 30000 : 20000));
+// Rain, night and dust compound (a downpour in heavy dust runs at ~22% speed), so allow slow runs time to finish.
+const LIMIT = Number(process.env.FUZZ_LIMIT ?? (SITE === "mine" ? 30000 : 25000));
 if (SITE === "mine") prompts[3] = "Haul 150 t from pile B to spoil and 150 t from pile A to the crusher, avoid the west ramp, then park";
 const setTimeoutTick: [number, string][] = [];
 const n = Number(process.argv[2] ?? 20);
@@ -74,6 +75,18 @@ for (let seed = 1; seed <= n; seed++) {
       const level = r.pick([0, 0.4, 0.8, 1]);
       sim.enqueue({ type: "setDust", level });
       events.push(`dust ${level}@${t}`);
+    }
+    // FUZZ_NO_WEATHER=1 likewise for rain and night.
+    if (!process.env.FUZZ_NO_WEATHER && r.chance(0.006)) {
+      if (r.chance(0.5)) {
+        const rain = r.pick([0, 0.4, 0.8, 1]);
+        sim.enqueue({ type: "setWeather", rain });
+        events.push(`rain ${rain}@${t}`);
+      } else {
+        const night = r.chance(0.5);
+        sim.enqueue({ type: "setWeather", night });
+        events.push(`${night ? "night" : "day"}@${t}`);
+      }
     }
     // FUZZ_NO_COMMS=1 likewise for radio loss.
     if (!process.env.FUZZ_NO_COMMS && r.chance(0.008)) {
