@@ -23,7 +23,9 @@ export type MachineState =
   | "awaiting_operator"
   | "broken"
   | "nolink"
-  | "manual";
+  | "manual"
+  | "refueling"
+  | "servicing";
 
 export interface MachineSpec {
   kind: MachineKind;
@@ -72,7 +74,9 @@ export type Job =
   | { type: "clear"; taskId: string; targetId: string; phase: "to_spot" | "digging"; progress: number }
   | { type: "survey"; taskId: string; waypoints: Vec2[]; index: number }
   | { type: "patrol"; waypoints: Vec2[]; index: number }
-  | { type: "park"; taskId: string | null; spot: Cell };
+  | { type: "park"; taskId: string | null; spot: Cell }
+  | { type: "refuel"; phase: "to_bay" | "fueling"; spot: Cell; from: number }
+  | { type: "service"; phase: "to_bay" | "servicing"; timer: number; reason: string };
 
 export interface ManualControl {
   /** "driver": a scripted human driver on a fixed route. "operator": the remote operator, via drive commands. */
@@ -127,6 +131,12 @@ export interface Machine {
    * remote operator took over. The controller only knows its position, like GPS.
    */
   manual: ManualControl | null;
+  /** Fuel, 0..1 of a full tank. */
+  fuel: number;
+  /** Hydraulic oil temperature, °C. Normal work keeps it near 70; a fault drives it up. */
+  hydTemp: number;
+  /** A developing hydraulic fault (until serviced): the oil runs hot. */
+  fault: boolean;
   clearTicks: number;
   waitTicks: number;
   idleTicks: number;
@@ -266,7 +276,32 @@ export type Command =
   | { type: "setComms"; machineId: string; seconds: number }
   | { type: "setManned"; on: boolean }
   | { type: "takeControl"; machineId: string; on: boolean }
-  | { type: "drive"; machineId: string; throttle: number; steer: number };
+  | { type: "drive"; machineId: string; throttle: number; steer: number }
+  /** Declare a blast: the zone is cleared, fired after `seconds` once empty, then all-clear. */
+  | { type: "scheduleBlast"; cell: Cell; radius: number; seconds: number }
+  | { type: "cancelBlast" }
+  /** A developing hydraulic fault: the machine's oil temperature starts climbing. */
+  | { type: "injectFault"; machineId: string }
+  /** Hand-over threshold for one kind of decision (e.g. applied from operator answers). */
+  | { type: "setThreshold"; kind: DecisionKind; value: number; reason: string };
+
+/**
+ * A blast and its exclusion zone. While it is active no machine plans into the zone,
+ * those inside leave, and it fires only when the countdown is over and nothing is inside.
+ */
+export interface BlastState {
+  center: Cell;
+  radius: number;
+  phase: "clearing" | "fired";
+  declaredTick: number;
+  /** Earliest firing time. */
+  fireTick: number;
+  firedTick: number | null;
+  /** All-clear time, once fired. */
+  allClearTick: number | null;
+  /** Why it hasn't fired although the countdown is over (shown and logged). */
+  heldBy: string | null;
+}
 
 export interface TimedCommand {
   tick: number;

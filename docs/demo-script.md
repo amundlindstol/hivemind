@@ -96,6 +96,18 @@ confirms the replay reproduced the original state exactly.
   by how much; the eye view fogs out.
 - **📡 Radio loss** on a moving truck: it stops in the cell it holds, its trip goes
   back to the auction, and 30 s later it rejoins.
+- **Decisions tab → Learning from the operator** after a few hand-overs: the table
+  says which kinds of decision the operator keeps agreeing on, and offers a lower
+  threshold with the number of calls it would have saved. People-related decisions
+  are marked as never relaxed.
+- **🌡 Fault** on the loader at pile A: watch its card's temperature climb. At 85 °C
+  it hands the pile to L2 and drives to the workshop; the event log has the
+  predicted time to failure. Meanwhile T3 (30% fuel at the start) skips a trip to
+  refuel.
+- **💥 Blast** next to pile A during a haul: the loader and trucks pull out, the
+  banner counts down and lists who is still inside, then the shot, the dust, the
+  all-clear, and the haul resumes on a bigger pile. Drop a 👷 into the zone during the
+  countdown to show the shot being held.
 - **🚚 Manned truck** (`m`): a person drives a water truck along the main road.
   Watch a truck at the junction wait for it ("Giving W1 room").
 - **🕹 Take control** of a truck from its card, drive it with the arrows into the

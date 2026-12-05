@@ -1460,3 +1460,81 @@ table.grid td.wrap {
 .machine-label.state-manual {
   background: rgba(0, 130, 112, 0.92);
 }
+
+.blast-hud {
+  background: rgba(150, 70, 0, 0.92);
+  color: #fff;
+  font-size: 12.5px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  max-width: 460px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.machine .gauges {
+  display: flex;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--muted, #8a94a0);
+  margin-top: 4px;
+}
+.machine .gauges .warm {
+  color: #f2c14e;
+}
+.machine .gauges .hot {
+  color: #ff4d4f;
+  font-weight: 600;
+}
+.machine .actions {
+  flex-wrap: wrap;
+}
+
+.learning table {
+  width: 100%;
+}
+.learning td.small {
+  white-space: normal;
+  max-width: 520px;
+  line-height: 1.35;
+}
+
+.report-modal .card {
+  width: min(760px, 94%);
+  max-height: 86vh;
+  overflow: auto;
+}
+.report-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.report-body h3 {
+  margin: 16px 0 4px;
+  font-size: 14px;
+}
+.report-body ul {
+  margin: 4px 0;
+  padding-left: 18px;
+  color: #c4cad3;
+}
+.report-body li {
+  margin: 3px 0;
+}
+.report-body sup.cite {
+  color: #8ab4ff;
+  font-size: 10px;
+  margin-left: 2px;
+  cursor: help;
+}
+.report-body details {
+  margin-top: 12px;
+  color: #a7b0bb;
+}
+.report-body .row {
+  margin-top: 14px;
+  display: flex;
+  gap: 8px;
+}

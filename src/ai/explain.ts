@@ -50,6 +50,10 @@ function describeJob(sim: Simulation, m: Machine): string | null {
       return "Job: patrolling the active haul routes to keep the shared map fresh.";
     case "park":
       return `Job: park at ${at(j.spot)}${j.taskId ? ` (task ${j.taskId})` : " (nothing else to do)"}.`;
+    case "refuel":
+      return `Job: refuelling at the fuel bay ${at(j.spot)} (${j.phase === "to_bay" ? "on the way" : "filling"}); it had ${Math.round(j.from * 100)}% when it left.`;
+    case "service":
+      return `Job: workshop service (${j.reason}), ${j.phase === "to_bay" ? "on the way" : `${secs(j.timer)} left`}.`;
   }
 }
 
@@ -79,6 +83,10 @@ function jobPhrase(sim: Simulation, m: Machine): string {
       return "patrolling the haul routes so the shared map stays fresh";
     case "park":
       return j.taskId ? `parking at ${at(j.spot)} as the mission asks` : `heading to its parking spot ${at(j.spot)}: nothing else to do`;
+    case "refuel":
+      return j.phase === "to_bay" ? `going to refuel: it had ${Math.round(j.from * 100)}%, too little for another full job` : "filling up at the fuel bay";
+    case "service":
+      return j.phase === "to_bay" ? `going to the workshop: ${j.reason}` : `in the workshop: ${j.reason}`;
   }
 }
 
@@ -91,6 +99,11 @@ export function machineFacts(sim: Simulation, id: string): Fact[] {
   if (m.broken) facts.push({ kind: "state", text: `${m.id} is broken down (hydraulic failure) and out of service until repaired.` });
   if (m.commsLost) facts.push({ kind: "link", text: `${m.id} has no radio link to the site controller for another ${secs(m.commsLost.until - sim.tick)}. Without it, it gets no reservations or jobs, so it holds still; its scans don't reach the shared map.` });
 
+  if (!m.spec.flies && m.kind !== "water")
+    facts.push({
+      kind: "state",
+      text: `${m.id} has ${Math.round(m.fuel * 100)}% fuel; hydraulic oil at ${m.hydTemp.toFixed(0)} °C (normal up to 75, no new work from 85, sent to the workshop at 95, fails at 110).`,
+    });
   const job = describeJob(sim, m);
   if (job) facts.push({ kind: "job", text: job });
   else if (!m.broken && !m.commsLost) facts.push({ kind: "job", text: `${m.id} has no job.` });

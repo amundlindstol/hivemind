@@ -27,6 +27,9 @@ export const DEFAULT_FLEET: FleetEntry[] = [
   { id: "D1", name: "Survey drone", kind: "drone" },
 ];
 
+/** Tank levels at the start of the shift: not everyone filled up last night. */
+const START_FUEL: Record<string, number> = { T1: 0.85, T2: 0.6, T3: 0.3, T4: 0.75, L1: 0.7, L2: 0.9, X1: 0.8, D1: 1, W1: 1 };
+
 export function createMachine(entry: FleetEntry, home: Cell): Machine {
   return {
     id: entry.id,
@@ -54,6 +57,9 @@ export function createMachine(entry: FleetEntry, home: Cell): Machine {
     proximity: Infinity,
     commsLost: null,
     manual: null,
+    fuel: START_FUEL[entry.id] ?? 0.8,
+    hydTemp: 45,
+    fault: false,
     clearTicks: 0,
     waitTicks: 0,
     idleTicks: 0,

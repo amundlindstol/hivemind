@@ -7,6 +7,8 @@ import { decideByRules } from "../ai/providers/rules";
 import { AiHost, type DecisionEngine, type PlannerMode, type PlannerTrace } from "../ai/host";
 import { CASES, type CalibrationPoint, type CalibrationResult, caseRequest, scoreAnswer, summarize } from "../ai/calibration";
 import type { Explanation } from "../ai/explain";
+import { learnFromOperator } from "../ai/learning";
+import { type ShiftReport, reportMarkdown } from "../ai/report";
 import type { MissionPlan } from "../ai/schema";
 import { Director, type DirectorApi, SHOWCASE } from "../director";
 import { type Recording, downloadJson, makeRecording, parseRecording } from "../recording";
@@ -27,13 +29,13 @@ import { fingerprint } from "../sim/fingerprint";
 import { CURVE_STEP, type ForecastResult, type PlanVariant, planVariants, rebuild } from "../sim/fork";
 import { CELL_METERS, type Cell } from "../sim/grid";
 import { productivity, TIME_GROUPS } from "../sim/productivity";
-import { describeTask, jobTaskId, Simulation } from "../sim/simulation";
-import { DT, type DecisionRequest, type EventKind, type Machine, type SimEvent, type TimedCommand } from "../sim/types";
-import { fmtTime, h, renderIf } from "./dom";
+import { describeTask, HYD_FAIL, HYD_PULL, HYD_WATCH, jobTaskId, Simulation } from "../sim/simulation";
+import { DT, type DecisionKind, type DecisionRequest, type EventKind, type Machine, type SimEvent, type TimedCommand } from "../sim/types";
+import { clear, fmtTime, h, renderIf } from "./dom";
 import { runForecasts } from "./forecastPool";
 import { Timeline } from "./timeline";
 
-type Tool = "select" | "person" | "debris" | "break" | "radio";
+type Tool = "select" | "person" | "debris" | "break" | "radio" | "blast";
 type Tab = "events" | "decisions" | "productivity" | "about";
 
 /** Event log filters: which event kinds each one shows (null = everything). */
@@ -60,6 +62,7 @@ const TOOL_HINTS: Record<Tool, string> = {
   debris: "Click a road (or drag 🪨 onto it) to drop a rock. Machines must detect it before they can plan around it.",
   break: "Click a machine (or drag 🔧 onto it) to break it down. Again to repair.",
   radio: "Click a machine (or drag 📡 onto it) to cut its radio link for 30 s. It stops in place; its job goes back to the auction.",
+  blast: "Click the ground (or drag 💥 onto it) to declare a blast: a 15 m exclusion zone is cleared and the shot fires after 30 s once nothing is inside.",
 };
 
 const STATE_LABEL: Record<string, string> = {
@@ -78,6 +81,8 @@ const STATE_LABEL: Record<string, string> = {
   broken: "broken",
   nolink: "no link",
   manual: "manual",
+  refueling: "refuelling",
+  servicing: "in workshop",
 };
 
 const CALIB_COLORS: Record<string, string> = { rules: "#9aa4af", claude: "#d97757", jev: "#4fb3ff" };
@@ -131,6 +136,11 @@ function drawReliability(canvas: HTMLCanvasElement, results: CalibrationResult[]
       ctx.globalAlpha = 1;
     }
   }
+}
+
+/** Changes when the fleet card's gauges would show something different. */
+function gaugeKey(m: Machine): string {
+  return `${Math.round(m.fuel * 100)}:${Math.round(m.hydTemp)}:${m.fault}`;
 }
 
 const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
@@ -207,6 +217,7 @@ export class App {
     dustBtn: h("button.dust-btn", { title: "Weather: airborne dust shortens every sensor's reach (key w)" }, "🌫 Clear"),
     waterBtn: h("button.water-btn", { title: "A manned water truck on the main road: the fleet only knows its GPS position (key m)" }, "🚚 Manned truck"),
     driveHud: h("div.drive-hud", { style: { display: "none" } }),
+    blastHud: h("div.blast-hud", { style: { display: "none" } }),
     toolHint: h("div.tool-hint"),
     layers: h("div.layers"),
     hud: h("div.hud"),
@@ -288,6 +299,7 @@ export class App {
         h("button.btn.small", { title: "Scripted tour with captions", on: { click: () => this.startShowcase() } }, "▶ Showcase"),
         h("button.btn.small", { title: "Try to break the fleet with a sabotage budget", on: { click: () => this.startChallenge() } }, "🎯 Challenge"),
         h("button.btn.small", { title: "Start over with a fresh site", on: { click: () => this.reset() } }, "Reset"),
+        h("button.btn.small", { title: "Shift report from the logged facts (key r)", on: { click: () => this.openReport() } }, "📋 Report"),
         h("button.btn.small", { title: "Copy a link that replays this run exactly", on: { click: () => void this.shareRun() } }, "🔗 Share"),
         h("button.btn.small", { title: "Download this run (replays exactly)", on: { click: () => this.exportRun() } }, "Export"),
         h("button.btn.small", { title: "Replay a downloaded run", on: { click: () => this.importRun() } }, "Replay…"),
@@ -327,6 +339,7 @@ export class App {
       ["debris", "🪨 Rockfall"],
       ["break", "🔧 Breakdown"],
       ["radio", "📡 Radio loss"],
+      ["blast", "💥 Blast"],
     ];
     for (const [t, label] of tools) {
       const b = h("button", { on: { click: () => this.setTool(t) } }, label);
@@ -386,6 +399,7 @@ export class App {
           ["awaiting_operator", "needs operator"],
           ["nolink", "no radio link"],
           ["manual", "manual / manned"],
+          ["refueling", "fuel / workshop"],
         ] as const
       ).map(([s, label]) => h("span", h("span.dot", { style: { background: hex(STATE_COLORS[s]) } }), label)),
       h("span", h("span.dot", { style: { background: "#5ce1e6" } }), "perceived person"),
@@ -403,7 +417,7 @@ export class App {
       ),
       el.eyeFoot,
     );
-    el.view.append(h("div.toolbar", el.toolBtns, el.toolHint, el.caption, el.challengeBar, el.beliefNote, el.driveHud), el.layers, el.eye, el.hud, legend, el.operator, el.toast);
+    el.view.append(h("div.toolbar", el.toolBtns, el.toolHint, el.caption, el.challengeBar, el.beliefNote, el.driveHud, el.blastHud), el.layers, el.eye, el.hud, legend, el.operator, el.toast);
 
     const tabs: Array<[Tab, string]> = [
       ["events", "Event log"],
@@ -811,11 +825,11 @@ export class App {
 
   /** Put a worker, a rock or a breakdown where the user pointed. Returns false if the spot doesn't take it. */
   private applyTool(tool: Exclude<Tool, "select">, cell: Cell | null, machineId: string | null): boolean {
-    if (this.challenge && tool === "radio") {
-      this.toast("Radio loss isn't part of the challenge's sabotage budget.");
+    if (this.challenge && (tool === "radio" || tool === "blast")) {
+      this.toast(`${tool === "radio" ? "Radio loss" : "Blasting"} isn't part of the challenge's sabotage budget.`);
       return false;
     }
-    if (this.challenge && tool !== "radio") {
+    if (this.challenge && tool !== "radio" && tool !== "blast") {
       const kind: SabotageKind = tool === "person" ? "spawnPerson" : tool === "debris" ? "placeDebris" : "breakMachine";
       const broken = tool === "break" && machineId && this.sim.machine(machineId)?.broken;
       if (broken) {
@@ -845,6 +859,16 @@ export class App {
         const m = this.sim.machine(machineId)!;
         this.sim.enqueue({ type: m.broken ? "repairMachine" : "breakMachine", machineId });
         this.toast(m.broken ? `${m.name} repaired.` : `${m.name} broke down. Its work goes back to the auction.`);
+        return true;
+      }
+      case "blast": {
+        if (this.sim.blast) {
+          this.toast("One blast at a time. Call this one off from the banner, or wait for the all-clear.");
+          return false;
+        }
+        if (!cell) return false;
+        this.sim.enqueue({ type: "scheduleBlast", cell, radius: 3, seconds: 30 });
+        this.toast("Blast declared. The fleet clears the zone; the shot fires once nothing is inside.");
         return true;
       }
       case "radio": {
@@ -887,6 +911,10 @@ export class App {
       }
       if (e.key === "m") {
         this.toggleWater();
+        return;
+      }
+      if (e.key === "r" && !e.metaKey && !e.ctrlKey) {
+        this.openReport();
         return;
       }
       if (e.key === " ") {
@@ -1506,6 +1534,27 @@ export class App {
     this.sim.enqueue({ type: "drive", machineId: d.id, throttle, steer });
   }
 
+  private blastKey = "";
+
+  private refreshBlast(): void {
+    const b = this.sim.blast;
+    const hud = this.el.blastHud;
+    let text = "";
+    if (b) {
+      const at = `💥 Blast at (${b.center.x},${b.center.y})`;
+      const inside = this.sim.machines.filter((m) => !m.spec.flies && this.sim.blastCells.has(m.cell.x + m.cell.y * 4096)).map((m) => m.id);
+      if (b.phase === "fired") text = `${at} fired · all-clear in ${Math.max(0, Math.ceil((b.allClearTick! - this.sim.tick) / 10))} s`;
+      else if (this.sim.tick < b.fireTick) text = `${at} · clearing the zone · fires in ${Math.ceil((b.fireTick - this.sim.tick) / 10)} s${inside.length ? ` · inside: ${inside.join(", ")}` : " · zone clear"}`;
+      else text = `${at} · held: ${b.heldBy ?? "checking the zone"}`;
+    }
+    hud.style.display = text ? "" : "none";
+    const key = `${text}|${!!this.replay}`;
+    if (key === this.blastKey) return;
+    this.blastKey = key;
+    hud.replaceChildren(h("span", text));
+    if (b && b.phase === "clearing" && !this.replay) hud.append(h("button.btn.small", { on: { click: () => this.sim.enqueue({ type: "cancelBlast" }) } }, "Call off"));
+  }
+
   private refreshDrive(): void {
     const d = this.driving;
     const m = d ? this.sim.machine(d.id) : undefined;
@@ -1516,7 +1565,7 @@ export class App {
     }
     const hud = this.el.driveHud;
     const text = m?.manual
-      ? `🕹 Driving ${m.id} · ${(Math.abs(m.speed) * 5 * 3.6).toFixed(0)} km/h${m.manual.blocked ? ` · assist holding: ${m.manual.blocked}` : ""} · ↑↓ ←→ to drive · Enter hands back`
+      ? `🕹 Driving ${m.id} · ${(Math.abs(m.speed) * 5 * 3.6).toFixed(0)} km/h${m.manual.blocked ? ` · assist holding: ${m.manual.blocked}` : ""}${m.hydTemp >= HYD_WATCH ? ` · ⚠ oil ${m.hydTemp.toFixed(0)} °C: hand it back for service` : ""} · ↑↓ ←→ to drive · Enter hands back`
       : "";
     hud.style.display = text ? "" : "none";
     if (hud.textContent !== text) hud.textContent = text;
@@ -1535,6 +1584,7 @@ export class App {
     this.refreshTimeline();
     this.refreshDust();
     this.refreshDrive();
+    this.refreshBlast();
     this.refreshChallenge();
     if (this.fc && (this.sim.tick !== this.fc.tick || this.sim.queued().length !== this.fc.queued)) {
       this.closeForecast("The site moved on, so the forecast was closed.", false);
@@ -1681,7 +1731,7 @@ export class App {
   private refreshFleet(force = false): void {
     const sim = this.sim;
     const w = this.why;
-    const key = JSON.stringify([this.view.selected, sim.machines.map((m) => [m.state, m.thought, m.load?.tonnes ?? 0, m.broken]), w && [w.machineId, w.tick, w.source, w.answer, w.pending, this.showFacts], this.driving?.id]);
+    const key = JSON.stringify([this.view.selected, sim.machines.map((m) => [m.state, m.thought, m.load?.tonnes ?? 0, m.broken, gaugeKey(m)]), w && [w.machineId, w.tick, w.source, w.answer, w.pending, this.showFacts], this.driving?.id]);
     if (force) (this.el.fleet as HTMLElement & { _key?: string })._key = "";
     renderIf(this.el.fleet, key, () => sim.machines.map((m) => this.renderMachine(m)));
   }
@@ -1701,6 +1751,17 @@ export class App {
       ),
       h("div.thought", m.thought),
     );
+    if (!m.spec.flies && m.kind !== "water") {
+      const hot = m.hydTemp >= HYD_PULL ? ".hot" : m.hydTemp >= HYD_WATCH ? ".warm" : "";
+      const low = m.fuel < 0.25 ? ".warm" : "";
+      card.append(
+        h(
+          "div.gauges",
+          h(`span${low}`, { title: "Fuel. Below a reserve plus one typical job, the machine takes no new work and refuels." }, `⛽ ${Math.round(m.fuel * 100)}%`),
+          h(`span${hot}`, { title: `Hydraulic oil temperature. Normal ≈ 70 °C; no new work from ${HYD_WATCH}, off to the workshop at ${HYD_PULL}, fails at ${HYD_FAIL}.` }, `🌡 ${m.hydTemp.toFixed(0)} °C${m.hydTemp >= HYD_WATCH ? " ↑" : ""}`),
+        ),
+      );
+    }
     if (m.load) card.append(h("div.bar", h("i", { style: { width: `${Math.round((m.load.tonnes / m.spec.capacity) * 100)}%` } })));
     if (sel) {
       const task = jobTaskId(m.job);
@@ -1721,6 +1782,13 @@ export class App {
                 this.driving?.id === m.id ? "Hand back" : "🕹 Take control",
               )
             : null,
+          !m.spec.flies && m.kind !== "water" && !m.broken && !m.fault && !this.replay && !this.challenge
+            ? h(
+                "button.btn.small",
+                { title: "Start a hydraulic fault: the oil runs hot; watch the fleet take it off work before it fails", on: { click: (e: Event) => (e.stopPropagation(), this.sim.enqueue({ type: "injectFault", machineId: m.id })) } },
+                "🌡 Fault",
+              )
+            : null,
           h(
             "button.btn.small",
             { on: { click: (e: Event) => (e.stopPropagation(), this.sim.enqueue({ type: m.broken ? "repairMachine" : "breakMachine", machineId: m.id })) } },
@@ -1732,6 +1800,79 @@ export class App {
     const w = this.why;
     if (sel && w && w.machineId === m.id) card.append(this.renderWhy(w));
     return card;
+  }
+
+  // ------------------------------------------------------------ shift report
+
+  private openReport(): void {
+    for (const c of this.el.view.querySelectorAll(".report-modal")) c.remove();
+    const body = h("div.report-body");
+    const close = () => card.remove();
+    const card = h(
+      "div.intro.report-modal",
+      { on: { click: (e: Event) => e.target === card && close() } },
+      h("div.card", h("div.report-head", h("h1", `Shift report · ${fmtTime(this.sim.tick)}`), h("button.btn.small", { on: { click: close } }, "Close")), body),
+    );
+    this.el.view.append(card);
+    void this.host.report((r) => {
+      clear(body);
+      body.append(...this.renderReport(r));
+    });
+  }
+
+  private renderReport(r: ShiftReport & { note?: string; costUsd?: number; pending?: boolean }): HTMLElement[] {
+    const facts = r.facts;
+    const cite = (c: number) => h("sup.cite", { title: facts[c] ?? "" }, `${c + 1}`);
+    const source =
+      r.source === "llm"
+        ? `Written by Claude from ${facts.length} logged facts, then checked: ${r.dropped.length ? `${r.dropped.length} sentence${r.dropped.length > 1 ? "s" : ""} removed` : "every sentence cites its facts and states no number they don't contain"}.${r.costUsd ? ` $${r.costUsd.toFixed(4)}.` : ""}`
+        : `Built from ${facts.length} logged facts, no model involved.${r.pending ? " Asking Claude for a written version…" : ""}`;
+    const out: HTMLElement[] = [h("p.small.muted", source)];
+    if (r.note) out.push(h("p.small.muted", r.note));
+    for (const sec of r.sections) {
+      out.push(h("h3", sec.title));
+      out.push(h("ul", ...sec.sentences.map((x) => h("li", `${x.text} `, ...x.cites.map(cite)))));
+    }
+    if (r.dropped.length)
+      out.push(
+        h("details.small", h("summary", `Removed by the fact check (${r.dropped.length})`), h("ul", ...r.dropped.map((d) => h("li", h("s", d.text), ` (${d.why})`)))),
+      );
+    out.push(h("details.small", h("summary", `The ${facts.length} facts`), h("ol", ...facts.map((f) => h("li", f)))));
+    out.push(
+      h(
+        "div.row",
+        h(
+          "button.btn",
+          {
+            on: {
+              click: () => {
+                void navigator.clipboard?.writeText(reportMarkdown(r)).then(
+                  () => this.toast("Report copied as Markdown."),
+                  () => this.toast("Couldn't copy; use Download instead."),
+                );
+              },
+            },
+          },
+          "Copy as Markdown",
+        ),
+        h(
+          "button.btn",
+          {
+            on: {
+              click: () => {
+                const a = document.createElement("a");
+                a.href = URL.createObjectURL(new Blob([reportMarkdown(r)], { type: "text/markdown" }));
+                a.download = `hivemind-shift-report-${fmtTime(this.sim.tick).replace(":", "m")}s.md`;
+                a.click();
+                URL.revokeObjectURL(a.href);
+              },
+            },
+          },
+          "Download .md",
+        ),
+      ),
+    );
+    return out;
   }
 
   private askWhy(id: string): void {
@@ -1826,7 +1967,7 @@ export class App {
       renderIf(body, key, () => [filters, ...(events.length ? events.map((e) => this.renderEvent(e)) : [h("div.small.muted", "Nothing of this kind yet.")])]);
       if (atBottom) body.scrollTop = body.scrollHeight;
     } else if (this.tab === "decisions") {
-      const key = `dec:${this.host.decisions.length}:${this.sim.decisionLog.length}:${JSON.stringify(this.host.stats)}:${this.calibVersion}:${this.host.health?.claude}:${this.host.health?.jev}`;
+      const key = `dec:${this.host.decisions.length}:${this.sim.decisionLog.length}:${JSON.stringify(this.host.stats)}:${this.calibVersion}:${this.host.health?.claude}:${this.host.health?.jev}:${JSON.stringify(this.sim.kindThresholds)}`;
       renderIf(body, key, () => this.renderDecisions());
     } else if (this.tab === "productivity") {
       // Re-render about once a sim second; the numbers move slowly.
@@ -1918,7 +2059,60 @@ export class App {
       h("tr", h("th", "time"), h("th", "machine"), h("th", "situation"), h("th", "decision"), h("th", "engine"), h("th", "rules (shadow)"), h("th", "latency"), h("th", "rationale")),
       ...rows,
     );
-    return [summary, h("div", { style: { height: "10px" } }), this.renderCalibration(), h("div", { style: { height: "10px" } }), log];
+    return [
+      summary,
+      h("div", { style: { height: "10px" } }),
+      this.renderLearning(),
+      h("div", { style: { height: "10px" } }),
+      this.renderCalibration(),
+      h("div", { style: { height: "10px" } }),
+      log,
+    ];
+  }
+
+  /** What the operator's answers say about the hand-over thresholds, with one-click suggestions. */
+  private renderLearning(): HTMLElement {
+    const sim = this.sim;
+    const rows = learnFromOperator(sim.decisionLog, (k) => sim.thresholdFor(k));
+    const label = (k: string) => k.replace(/_/g, " ");
+    const apply = (kind: DecisionKind, value: number, text: string) => {
+      if (this.replay) return this.toast("Reset to leave replay mode first.");
+      if (this.challenge) return this.toast("No threshold changes during the challenge.");
+      sim.enqueue({ type: "setThreshold", kind, value, reason: `Suggested from operator answers: ${text}` });
+      this.toast(`${label(kind)}: hand-over threshold ${value.toFixed(2)}.`);
+    };
+    return h(
+      "div.learning",
+      h("h4", "Learning from the operator"),
+      h(
+        "p.small.muted",
+        "Each hand-over is a labelled example: the engine's answer and what the operator chose. Where the operator kept agreeing, the threshold for that kind of decision could come down. Nothing changes until you apply it, and decisions about people are never relaxed this way.",
+      ),
+      h(
+        "table.grid",
+        h("tr", h("th", "decision"), h("th", "threshold"), h("th", "answered"), h("th", "agreed"), h("th", "overridden"), h("th", "")),
+        ...rows.map((r) =>
+          h(
+            "tr",
+            h("td", label(r.kind)),
+            h("td", r.current.toFixed(2)),
+            h("td", String(r.answered)),
+            h("td", String(r.agreed)),
+            h(`td${r.overrides.length ? ".disagree" : ""}`, String(r.overrides.length)),
+            h(
+              "td.small",
+              r.suggestion
+                ? h(
+                    "span",
+                    `${r.suggestion.text} `,
+                    h("button.btn.small", { on: { click: () => apply(r.kind, r.suggestion!.value, r.suggestion!.text) } }, `Apply ${r.suggestion.value.toFixed(2)}`),
+                  )
+                : h("span.muted", r.note),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   /** Score an engine on the labelled cases. Rules run instantly; remote engines cost a call per case. */
@@ -2014,6 +2208,9 @@ export class App {
       h("p", h("b", "No AI in the control loop. "), "Work is allocated by a contract-net auction, paths by A* on the fleet's shared map, traffic by cell reservations and one-lane corridor locks with deadlock breaking. A deterministic safety layer stops machines near perceived people and always overrides."),
       h("p", h("b", "Honest perception. "), "Machines never read ground truth for dynamic things. Sensors have range, field of view, occlusion, noise, misclassification and ghosts; detections from every machine (and the drone) are fused into shared tracks. The machine's-eye view (E) shows one machine's raw detections next to the truth; the fleet's-belief view (B) shows the whole map as the fleet knows it."),
       h("p", h("b", "Degrading safely. "), "Dust shortens sensor reach, so machines slow to stop within what they can still see. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."),
+      h("p", h("b", "Learning from the operator. "), "Every hand-over pairs the engine's answer with the operator's. Where the operator kept agreeing, the Decisions tab suggests a lower hand-over threshold for that kind of decision and how many calls it would have saved; applying it is a recorded command. Decisions about people are never relaxed this way."),
+      h("p", h("b", "Fuel and maintenance. "), "Machines burn fuel and run warm. Below a reserve plus one typical job a machine takes no new work and refuels. A hydraulic fault shows as a rising oil temperature: from 85 °C no new work, at 95 °C it is pulled off work with a predicted time to failure and sent to the workshop. Left alone, it fails at 110 °C."),
+      h("p", h("b", "Blasting. "), "A declared blast puts up an exclusion zone the planner treats as a hard no-go. Machines inside drop work that keeps them there and drive out; work behind the barrier waits off the ramp. The shot fires after the countdown only if no machine or person is inside, and it is held (then postponed after 3 minutes) otherwise. The all-clear comes 15 s after the shot."),
       h("p", h("b", "Manned machines. "), "The water truck (key m) is driven by a person. The controller knows only its GPS position, not its intent, so autonomous machines won't take a cell it is about to enter, brake when it heads their way and back off to their own cell to let it pass. Take control of any ground machine to drive it yourself: its job goes back to the auction and the fleet treats it the same way. A driver assist still stops you before a person, a machine or a bank."),
       h("p", h("b", "Explainable. "), "Why? (Y) answers from facts read off a machine's typed state (its job, who holds the cell it waits for, safety tracks, link, weather, last decision) and cites them. An LLM can phrase the answer, but only from those facts."),
       h("p", h("b", "Forking the future. "), "A run is a pure function of its seed and timed commands, so any moment can be rebuilt and played forward. 🔮 Compare options forks the site and plays each plan variant to the end in parallel workers before anything moves; the timeline rewinds to any moment and replays it exactly until you change something. The challenge scores your sabotage against the undisturbed run, forecast the same way."),

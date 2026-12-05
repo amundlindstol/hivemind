@@ -70,6 +70,10 @@ export interface SiteDef {
   corridors: CorridorDef[];
   clearTargets: ClearTargetDef[];
   parking: Cell[];
+  /** Fuel bay positions (diesel pumps). */
+  fuelBay: Cell[];
+  /** Where the workshop takes a machine in for service. */
+  serviceBay: Cell;
 }
 
 const rectCells = (r: Rect): Cell[] => {
@@ -121,6 +125,9 @@ export function buildQuarrySite(): SiteDef {
   g.rect(6, 22, 7, 25, Terrain.Road);
   g.rect(3, 26, 13, 29, Terrain.Road);
   g.rect(14, 26, 17, 29, Terrain.Building);
+
+  // --- Fuel bay: a short spur off the main road by the depot.
+  g.rect(16, 22, 17, 23, Terrain.Road);
 
   // --- West spur to the blasted-rock pile.
   g.rect(3, 15, 4, 19, Terrain.Road);
@@ -226,6 +233,8 @@ export function buildQuarrySite(): SiteDef {
     corridors,
     clearTargets: [rockfall],
     parking,
+    fuelBay: [{ x: 16, y: 23 }, { x: 17, y: 23 }],
+    serviceBay: { x: 13, y: 28 },
   };
 }
 

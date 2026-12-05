@@ -94,12 +94,25 @@ for (let seed = 1; seed <= n; seed++) {
         events.push(`takeover ${m.id}@${t}`);
       }
     }
+    // FUZZ_NO_BLAST=1: no blasts.
+    if (!process.env.FUZZ_NO_BLAST && !sim.blast && r.chance(0.004)) {
+      const cell = { x: r.int(2, 46), y: r.int(1, 30) };
+      const radius = r.int(1, 5);
+      sim.enqueue({ type: "scheduleBlast", cell, radius, seconds: r.int(5, 40) });
+      events.push(`blast ${cell.x},${cell.y} r${radius}@${t}`);
+    }
+    // FUZZ_NO_FAULT=1: no hydraulic faults.
+    if (!process.env.FUZZ_NO_FAULT && r.chance(0.005)) {
+      const m = r.pick(sim.machines.filter((m) => !m.spec.flies && m.kind !== "water"));
+      sim.enqueue({ type: "injectFault", machineId: m.id });
+      events.push(`fault ${m.id}@${t}`);
+    }
     for (const [tt, id] of setTimeoutTick) if (tt === t) sim.enqueue({ type: "repairMachine", machineId: id });
     if (t === 9000) sim.enqueue({ type: "removePeople" });
     runHeadless(sim, 50, { operatorDelayTicks: 60 });
     if (only !== null && process.env.FUZZ_WATCH && t % 250 === 0) {
       const ids = process.env.FUZZ_WATCH.split(",");
-      console.log(`t=${t} ` + sim.machines.filter((m) => ids.includes(m.id)).map((m) => `${m.id} ${m.state} @${m.cell.x},${m.cell.y} wait=${m.waitTicks} goal=${m.goal?.x},${m.goal?.y} | ${m.thought}`).join("\n     "));
+      console.log(`t=${t} ` + sim.machines.filter((m) => ids.includes(m.id)).map((m) => `${m.id} ${m.state} @${m.cell.x},${m.cell.y} wait=${m.waitTicks} goal=${m.goal?.x},${m.goal?.y} path=${m.path.slice(m.pathIndex, m.pathIndex + 4).map((c) => `${c.x},${c.y}`).join(" ")} hold=${m.hold ? `${m.hold.cell.x},${m.hold.cell.y}` : "-"} rc=${m.replanCooldown} | ${m.thought}`).join("\n     "));
     }
     if (only !== null && process.env.FUZZ_TRACE && t % 1000 === 0) {
       console.log(`t=${t} ` + sim.tasks.map((k) => `${k.spec.id}:${k.status}:${k.delivered}:${k.note}`).join(" | "));

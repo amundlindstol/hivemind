@@ -15,3 +15,8 @@ export const ExplainRequestSchema = z.object({
   facts: z.array(z.string().max(500)).min(1).max(24),
 });
 export type ExplainRequest = z.infer<typeof ExplainRequestSchema>;
+
+export const ReportRequestSchema = z.object({
+  facts: z.array(z.string().max(600)).min(1).max(80),
+});
+export type ReportRequest = z.infer<typeof ReportRequestSchema>;

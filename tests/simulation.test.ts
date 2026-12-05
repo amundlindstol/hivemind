@@ -44,7 +44,7 @@ describe("simulation", () => {
   it("stops for a person on the haul road and never hits them", () => {
     const sim = new Simulation({ seed: 4 });
     startMission(sim, "Haul 180 t of gravel from pile A to the crusher with 4 trucks");
-    runHeadless(sim, 400);
+    runHeadless(sim, 700); // trucks are on the main road by then
     sim.enqueue({ type: "spawnPerson", cell: { x: 12, y: 20 } });
     sim.enqueue({ type: "spawnPerson", cell: { x: 30, y: 21 } });
     runUntilMissionDone(sim, 12000);

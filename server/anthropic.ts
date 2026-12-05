@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { PlanRequest } from "../src/ai/brief";
 import { DECISION_SYSTEM_PROMPT, makeLlmPlanSchema, plannerSystemPrompt, plannerUserMessage } from "../src/ai/plannerPrompt";
 import { config, costUsd } from "./config";
-import type { DecideRequest, ExplainRequest } from "./schemas";
+import type { DecideRequest, ExplainRequest, ReportRequest } from "./schemas";
 
 let client: Anthropic | null = null;
 const getClient = () => (client ??= new Anthropic({ apiKey: config.anthropicKey, maxRetries: 1, timeout: 30_000 }));
@@ -122,6 +122,43 @@ export async function explainWithClaude(req: ExplainRequest): Promise<{ answer: 
       cites: [...new Set(out.cites.filter((i) => i >= 0 && i < req.facts.length))],
       usage: usage(config.decisionModel, res.usage, started),
     };
+  } catch (e) {
+    if (e instanceof UpstreamError) throw e;
+    mapError(e);
+  }
+}
+
+const REPORT_SYSTEM_PROMPT = `You write the end-of-shift report for an autonomous quarry fleet, for the site manager.
+Use ONLY the numbered facts you are given; they were logged by the simulation. Never add a cause, number, time or name that is not in the facts you cite.
+Sections, in order: Summary (2-3 sentences: output, safety, the bottleneck), Production, Safety, Equipment, Decisions. Skip a section with nothing to say.
+Short plain sentences. Every sentence cites the facts it uses by number in "cites"; any number you write must appear in a cited fact.
+Lead with what a manager would act on (incidents, breakdowns, the bottleneck), not with routine.`;
+
+export async function reportWithClaude(req: ReportRequest): Promise<{ sections: Array<{ title: string; sentences: Array<{ text: string; cites: number[] }> }>; usage: Usage }> {
+  const started = Date.now();
+  const schema = z.object({
+    sections: z.array(
+      z.object({
+        title: z.string(),
+        sentences: z.array(z.object({ text: z.string(), cites: z.array(z.number().int()) })),
+      }),
+    ),
+  });
+  const facts = req.facts.map((f, i) => `[${i}] ${f}`).join("\n");
+  try {
+    const res = await getClient().messages.parse({
+      model: config.decisionModel,
+      max_tokens: 4000,
+      system: REPORT_SYSTEM_PROMPT,
+      messages: [{ role: "user", content: `Write the shift report.\n\nFacts:\n${facts}` }],
+      output_config: { format: zodOutputFormat(schema), effort: "low" },
+    });
+    if (res.stop_reason === "refusal" || !res.parsed_output) throw new UpstreamError("No report returned.", 502);
+    const sections = res.parsed_output.sections.slice(0, 8).map((s) => ({
+      title: s.title.slice(0, 60),
+      sentences: s.sentences.slice(0, 12).map((x) => ({ text: x.text.slice(0, 400), cites: x.cites.slice(0, 8) })),
+    }));
+    return { sections, usage: usage(config.decisionModel, res.usage, started) };
   } catch (e) {
     if (e instanceof UpstreamError) throw e;
     mapError(e);

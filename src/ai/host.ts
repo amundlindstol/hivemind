@@ -16,6 +16,7 @@ import type { DecisionRequest, ProviderName } from "../sim/types";
 import { buildBrief } from "./brief";
 import { type Decision, describeDecisionKind } from "./decisions";
 import { type Explanation, explainOffline } from "./explain";
+import { type ReportSection, type ShiftReport, checkReport, templateReport } from "./report";
 import { planOffline } from "./offlinePlanner";
 import { decideByRules } from "./providers/rules";
 import { type MissionPlan, makePlanSchema } from "./schema";
@@ -160,7 +161,7 @@ export class AiHost {
     s.totalLatency += latencyMs;
     s.totalCost += costUsd;
     if (decision.choice === shadow.choice) s.agreeWithRules++;
-    if (decision.choice === "request_operator" || decision.confidence < sim.operatorThreshold) s.escalated++;
+    if (decision.choice === "request_operator" || decision.confidence < sim.thresholdFor(req.kind)) s.escalated++;
     this.emit();
   }
 
@@ -215,6 +216,33 @@ export class AiHost {
       onUpdate({ ...base, answer: body.answer, cites: body.cites ?? [], source: "llm", costUsd: body.usage?.costUsd ?? 0 });
     } catch (e) {
       onUpdate({ ...base, note: `Claude unavailable (${e instanceof Error ? e.message : String(e)}); template answer.` });
+    }
+  }
+
+  /**
+   * Shift report. The template (built from logged facts) is immediate. With Claude, it
+   * writes one from the same facts; `checkReport` drops any sentence that cites nothing
+   * or states a number its cited facts don't contain, and the rest replaces the template.
+   */
+  async report(onUpdate: (r: ShiftReport & { note?: string; costUsd?: number; pending?: boolean }) => void): Promise<void> {
+    const base = templateReport(this.sim);
+    const useLlm = !!this.health?.claude;
+    onUpdate({ ...base, pending: useLlm });
+    if (!useLlm) return;
+    try {
+      const r = await fetch(`${this.apiBase}/report`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ facts: base.facts.map((f) => f.slice(0, 600)).slice(0, 80) }),
+        signal: AbortSignal.timeout(45_000),
+      });
+      const body = (await r.json()) as { sections?: ReportSection[]; usage?: UsageInfo; error?: string };
+      if (!r.ok || !body.sections) throw new Error(body.error ?? `HTTP ${r.status}`);
+      const checked = checkReport(body.sections, base.facts);
+      if (!checked.sections.length) throw new Error("no sentence passed the fact check");
+      onUpdate({ facts: base.facts, sections: checked.sections, dropped: checked.dropped, source: "llm", costUsd: body.usage?.costUsd ?? 0 });
+    } catch (e) {
+      onUpdate({ ...base, note: `Claude unavailable (${e instanceof Error ? e.message : String(e)}); showing the template report.` });
     }
   }
 

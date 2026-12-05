@@ -21,6 +21,7 @@ import {
   cellCenter,
   NEIGHBORS8,
   cellKey,
+  keyToCell,
   lineCells,
   wrapAngle,
 } from "./grid";
@@ -38,6 +39,7 @@ import {
 } from "./site";
 import { TrafficController } from "./traffic";
 import {
+  type BlastState,
   type Command,
   DECISION_OPTIONS,
   DT,
@@ -93,6 +95,7 @@ const SAFETY = {
 };
 
 const MAX_EVENTS = 400;
+const MAX_JOURNAL = 4000;
 
 /** How long a person stays in the work area before leaving (60 s). */
 const PERSON_TTL_TICKS = 600;
@@ -105,6 +108,8 @@ export class Simulation {
   readonly rng: Rng;
   readonly seed: number;
   readonly operatorThreshold: number;
+  /** Per-kind hand-over thresholds that replace the default (see setThreshold). */
+  readonly kindThresholds: Partial<Record<DecisionKind, number>> = {};
 
   tick = 0;
   readonly machines: Machine[];
@@ -117,6 +122,10 @@ export class Simulation {
   readonly decisions = new Map<string, DecisionRequest>();
   readonly decisionLog: Array<{ request: DecisionRequest; result: DecisionResult; escalated: boolean }> = [];
   readonly events: SimEvent[] = [];
+  /** Notable events (not traffic, auction or perception chatter), kept longer for the shift report. */
+  readonly journal: SimEvent[] = [];
+  /** Tick of the oldest event the journal still holds (0 if nothing was dropped). */
+  journalFrom = 0;
   readonly metrics: Metrics = { tonnesDelivered: 0, incidents: 0, estops: 0, decisions: 0, operatorCalls: 0, replans: 0, missionTicks: 0 };
   readonly recorded: TimedCommand[] = [];
   /** Airborne dust, 0..1 (see setDust). */
@@ -127,11 +136,18 @@ export class Simulation {
 
   private pending: Command[] = [];
   private noGo = new Set<number>();
+  /** The current blast, if any, and the cells of its exclusion zone while it is active. */
+  blast: BlastState | null = null;
+  readonly blastCells = new Set<number>();
+  /** Bumped whenever the zone appears or lifts: route caches key on it. */
+  private blastSerial = 0;
   private nextDecisionId = 1;
   private nextPersonId = 1;
   private nextDebrisTarget = 1;
   private readonly dismissed = new Set<string>();
   private readonly incidentCooldown = new Map<string, number>();
+  /** Pairs (autonomous:manual) that were already close when the operator took over. */
+  private readonly closeAtTakeover = new Set<string>();
   /** Cells just outside one-lane corridors: waiting there blocks the exit. */
   private readonly corridorMouths = new Set<number>();
   /** True while driving to a hold cell, so a missing route there raises no decision. */
@@ -198,11 +214,16 @@ export class Simulation {
       this.apply(c);
     }
 
+    this.updateBlast();
     this.updatePeople();
     this.updatePerception();
     this.updateTasks();
-    if (this.tick % 10 === 0) this.auction();
+    if (this.tick % 10 === 0) {
+      this.upkeep();
+      this.auction();
+    }
     for (const m of this.machines) this.updateMachine(m);
+    for (const m of this.machines) this.wear(m);
     this.pruneReservations();
     if (this.missionActive()) {
       this.metrics.missionTicks++;
@@ -248,6 +269,27 @@ export class Simulation {
       case "takeControl":
         this.takeControl(c.machineId, c.on);
         break;
+      case "setThreshold": {
+        const v = Math.max(0.3, Math.min(0.95, c.value));
+        const was = this.thresholdFor(c.kind);
+        this.kindThresholds[c.kind] = v;
+        this.log("operator", `Hand-over threshold for ${c.kind.replace(/_/g, " ")} decisions: ${was.toFixed(2)} → ${v.toFixed(2)}. ${c.reason}`);
+        break;
+      }
+      case "injectFault": {
+        const m = this.machine(c.machineId);
+        if (m && !m.spec.flies && m.kind !== "water" && !m.broken && !m.fault) {
+          m.fault = true;
+          this.log("info", `${m.name}: a hydraulic fault is developing. Nobody knows yet; the oil temperature will tell.`, m.id);
+        }
+        break;
+      }
+      case "scheduleBlast":
+        this.scheduleBlast(c.cell, c.radius, c.seconds);
+        break;
+      case "cancelBlast":
+        if (this.blast) this.endBlast(`Blast at (${this.blast.center.x},${this.blast.center.y}) called off. The zone is open again.`);
+        break;
       case "drive": {
         const m = this.machine(c.machineId);
         if (m?.manual?.by === "operator") {
@@ -260,6 +302,8 @@ export class Simulation {
         const m = this.machine(c.machineId);
         if (m?.broken) {
           m.broken = false;
+          m.fault = false;
+          m.hydTemp = 50;
           m.state = "idle";
           m.thought = "Repaired and back in service.";
           this.log("info", `${m.name} repaired and back in service.`, m.id);
@@ -300,8 +344,18 @@ export class Simulation {
     return [...this.decisions.values()].filter((d) => d.status === "operator");
   }
 
+  /** Confidence below which a decision of this kind goes to the remote operator. */
+  thresholdFor(kind: DecisionKind): number {
+    return this.kindThresholds[kind] ?? this.operatorThreshold;
+  }
+
   isNoGo(x: number, y: number): boolean {
-    return this.noGo.has(cellKey(x, y));
+    return this.noGoHas(cellKey(x, y));
+  }
+
+  /** No-go for planning: the mission's zones plus an active blast's exclusion zone. */
+  private noGoHas(k: number): boolean {
+    return this.noGo.has(k) || this.blastCells.has(k);
   }
 
   get seconds(): number {
@@ -319,6 +373,13 @@ export class Simulation {
     if (machineId) e.machineId = machineId;
     this.events.push(e);
     if (this.events.length > MAX_EVENTS) this.events.splice(0, this.events.length - MAX_EVENTS);
+    if (kind !== "traffic" && kind !== "auction" && kind !== "perception" && kind !== "decision") {
+      this.journal.push(e);
+      if (this.journal.length > MAX_JOURNAL) {
+        this.journal.splice(0, this.journal.length - MAX_JOURNAL);
+        this.journalFrom = this.journal[0]!.tick;
+      }
+    }
     for (const l of this.listeners) l(e);
   }
 
@@ -468,6 +529,13 @@ export class Simulation {
     const STALL = "stalled: ";
     // Route checks run A*, so only re-evaluate twice a second; the note persists in between.
     if (this.tick % 5 !== 0) return;
+    const BLAST = "waiting: blast";
+    const blastNote = this.blastNote(t);
+    if (blastNote) {
+      if (t.note !== blastNote) t.note = blastNote;
+      return;
+    }
+    if (t.note.startsWith(BLAST)) t.note = "";
     const reason = this.stallReason(t);
     if (reason) {
       const note = `${STALL}${reason}`;
@@ -478,6 +546,17 @@ export class Simulation {
     } else if (t.note.startsWith(STALL)) {
       t.note = "";
       this.log("task", `Task ${t.spec.id} can continue.`);
+    }
+    // Nobody on it because every truck is on other work (priorities, or trucks out of service).
+    const BUSY = "waiting: every truck is busy";
+    if (!t.note || t.note.startsWith(BUSY)) {
+      let note = "";
+      if (t.spec.kind === "haul" && !this.machines.some((m) => m.kind === "truck" && jobTaskId(m.job) === t.spec.id)) {
+        const elsewhere = [...new Set(this.machines.filter((m) => m.kind === "truck" && m.job?.type === "haul").map((m) => jobTaskId(m.job)!))].sort();
+        const free = this.machines.some((m) => m.kind === "truck" && this.isAvailable(m) && (!m.job || m.job.type === "park"));
+        if (elsewhere.length && !free) note = `${BUSY} on ${elsewhere.join(" and ")}`;
+      }
+      if (t.note !== note) t.note = note;
     }
     // Not stuck, but slow: say why, so a quiet task is never a mystery.
     const SLOW = "slowed: ";
@@ -519,7 +598,7 @@ export class Simulation {
     const dump = this.dump(t.spec.to);
     if (!pile || !dump) return null;
     // The answer only changes with the map, the no-go zones or the broken machines.
-    const key = `${t.spec.id}|${this.world.version}|${this.noGo.size}|${broken.map((m) => `${m.id}@${m.cell.x},${m.cell.y}`).join(";")}`;
+    const key = `${t.spec.id}|${this.world.version}|${this.noGo.size}:${this.blastSerial}|${broken.map((m) => `${m.id}@${m.cell.x},${m.cell.y}`).join(";")}`;
     const cached = this.routeStallCache.get(key);
     if (cached !== undefined) return cached;
     const reason = this.brokenBlockers(pile, dump, broken);
@@ -532,7 +611,7 @@ export class Simulation {
     const brokenAt = new Map(broken.map((m) => [cellKey(m.cell.x, m.cell.y), m.id]));
     const blockers = new Set<string>();
     const check = (from: Cell, to: Cell) => {
-      const base = (x: number, y: number) => !this.world.believedPassable(x, y) || (this.noGo.has(cellKey(x, y)) && !(x === to.x && y === to.y));
+      const base = (x: number, y: number) => !this.world.believedPassable(x, y) || (this.noGoHas(cellKey(x, y)) && !(x === to.x && y === to.y));
       if (!findPath(this.world.known, from, to, { isBlocked: base })) return; // blocked anyway: not the broken machines' fault
       if (findPath(this.world.known, from, to, { isBlocked: (x, y) => base(x, y) || brokenAt.has(cellKey(x, y)) })) return;
       // Which broken machines matter: those whose removal alone reopens the route.
@@ -564,6 +643,7 @@ export class Simulation {
   /** Machines free to take new work. */
   private isAvailable(m: Machine): boolean {
     if (this.offline(m) || m.pendingDecision) return false;
+    if (this.needsUpkeep(m)) return false;
     if (!m.job) return true;
     return m.job.type === "park" || m.job.type === "patrol";
   }
@@ -586,6 +666,7 @@ export class Simulation {
       if (this.machines.some((m) => jobTaskId(m.job) === t.spec.id)) continue;
       const target = this.clearTarget(t.spec.target);
       if (!target || target.cleared) continue;
+      if (this.blastCells.has(cellKey(target.def.workSpot.x, target.def.workSpot.y))) continue;
       // An excavator stuck on its way to a clear job it can't reach may switch to one it can
       // (e.g. debris on the ramp cuts it off from the north rockfall, but it can reach the ramp).
       const strandedOnClear = (m: Machine) => {
@@ -713,7 +794,11 @@ export class Simulation {
       if (!pick) {
         // Fall back to an idle excavator: it can load trucks too, just slower.
         pick = this.machines.find(
-          (m) => m.kind === "excavator" && this.isAvailable(m) && !open.some((t) => t.spec.kind === "clear" && jobTaskId(m.job) !== t.spec.id),
+          (m) =>
+            m.kind === "excavator" &&
+            this.isAvailable(m) &&
+            !open.some((t) => t.spec.kind === "clear" && jobTaskId(m.job) !== t.spec.id) &&
+            Number.isFinite(this.cost(m.cell, p.def.loaderSpot)),
         );
       }
       if (!pick) continue;
@@ -756,13 +841,13 @@ export class Simulation {
       const working = this.machines.some((m) => jobTaskId(m.job) === spec.id);
       const stuck = bidders.length > 0 && !working && pile.tonnes > 0.01 && spec.tonnes - task.delivered - task.inFlight > 0.5 && !bids.some((b) => b.task === task);
       if (!stuck) {
-        if (task.note.startsWith(WAIT)) task.note = "";
+        if (task.note.startsWith(`${WAIT}debris`)) task.note = "";
         continue;
       }
       const truck = [...bidders].sort((a, b) => a.id.localeCompare(b.id))[0]!;
       // The route there would be if debris weren't in the way: which debris is on it?
       const p = findPath(this.world.known, truck.cell, pile.def.truckSpot, {
-        isBlocked: (x, y) => !this.world.known.passable(x, y) || (this.noGo.has(cellKey(x, y)) && !(x === pile.def.truckSpot.x && y === pile.def.truckSpot.y)),
+        isBlocked: (x, y) => !this.world.known.passable(x, y) || (this.noGoHas(cellKey(x, y)) && !(x === pile.def.truckSpot.x && y === pile.def.truckSpot.y)),
       });
       const hit = p?.cells.find((c) => this.world.debrisCells.has(cellKey(c.x, c.y)));
       if (!hit) continue;
@@ -838,16 +923,17 @@ export class Simulation {
 
   /** Path cost estimate with caching, using the fleet's map. */
   cost(from: Cell, to: Cell): number {
-    const version = `${this.world.version}:${this.noGo.size}`;
+    const version = `${this.world.version}:${this.noGo.size}:${this.blastSerial}`;
     if (version !== this.pathCostVersion) {
       this.pathCostCache.clear();
       this.pathCostVersion = version;
     }
+    if (this.blastCells.has(cellKey(to.x, to.y))) return Infinity;
     const key = `${from.x},${from.y}>${to.x},${to.y}`;
     const hit = this.pathCostCache.get(key);
     if (hit !== undefined) return hit;
     const p = findPath(this.world.known, from, to, {
-      isBlocked: (x, y) => !this.world.believedPassable(x, y) || (this.noGo.has(cellKey(x, y)) && !(x === to.x && y === to.y)),
+      isBlocked: (x, y) => !this.world.believedPassable(x, y) || (this.noGoHas(cellKey(x, y)) && !(x === to.x && y === to.y)),
     });
     const c = p ? p.cost : Infinity;
     this.pathCostCache.set(key, c);
@@ -901,6 +987,7 @@ export class Simulation {
       }
     }
 
+    if (this.blastCells.size && this.blastHold(m)) return;
     const busy = this.runJob(m);
     if (!busy) {
       m.idleTicks++;
@@ -932,6 +1019,10 @@ export class Simulation {
       case "survey":
       case "patrol":
         return this.runFlight(m, job);
+      case "refuel":
+        return this.runRefuel(m, job);
+      case "service":
+        return this.runService(m, job);
       case "park": {
         if (m.spec.flies) {
           const r = this.fly(m, cellCenter(job.spot), 0);
@@ -1283,10 +1374,10 @@ export class Simulation {
   private pathBlocked(m: Machine, goal: Cell): (x: number, y: number) => boolean {
     const cur = m.cell;
     return (x, y) => {
-      if (x === goal.x && y === goal.y) return !this.world.believedPassable(x, y);
+      if (x === goal.x && y === goal.y) return !this.world.believedPassable(x, y) || (this.blastCells.has(cellKey(x, y)) && !this.blastCells.has(cellKey(cur.x, cur.y)));
       if (!this.world.believedPassable(x, y)) return true;
       const k = cellKey(x, y);
-      if (this.noGo.has(k) && !this.noGo.has(cellKey(cur.x, cur.y))) return true;
+      if (this.noGoHas(k) && !this.noGoHas(cellKey(cur.x, cur.y))) return true;
       if (m.avoid.has(k) || m.berth.has(k)) return true;
       // Broken machines are fixed obstacles everyone knows about (fleet telemetry).
       const owner = this.traffic.ownerOf(x, y);
@@ -1554,9 +1645,18 @@ export class Simulation {
       // Or it's stuck on my destination waiting for a route of its own (e.g. on the dump spot behind a broken ramp).
       const bGoal = b.goal;
       const noRoute = b.path.length === 0 && !b.pendingDecision;
-      const stuckThere = b.state === "queued" && b.speed < 0.01 && (b.waitTicks > 150 || noRoute) && !!bGoal && (bGoal.x !== goal.x || bGoal.y !== goal.y);
+      const stuckThere =
+        b.state === "queued" &&
+        b.speed < 0.01 &&
+        !!bGoal &&
+        (bGoal.x !== goal.x || bGoal.y !== goal.y) &&
+        (b.waitTicks > 150 || noRoute || !Number.isFinite(this.cost(b.cell, bGoal)));
       if ((resting || stuckThere) && !this.offline(b) && !b.hold && !b.yieldTarget && m.waitTicks > patience * 3) {
-        this.vacate(b, new Set([cellKey(goal.x, goal.y), cellKey(m.cell.x, m.cell.y)]), `Making room for ${m.id} at ${goal.x},${goal.y}.`, 300);
+        const moved = this.vacate(b, new Set([cellKey(goal.x, goal.y), cellKey(m.cell.x, m.cell.y)]), `Making room for ${m.id} at ${goal.x},${goal.y}.`, 300);
+        // It has nowhere to go, perhaps because I am in its only way out (one behind the other on the ramp): I back off.
+        if (!moved && stuckThere && !m.hold && m.waitTicks > patience * 4) {
+          this.vacate(m, new Set([cellKey(goal.x, goal.y), cellKey(b.cell.x, b.cell.y)]), `${b.id} is boxed in on my destination; backing off so it can get out.`, 250);
+        }
       }
       return;
     }
@@ -1627,7 +1727,7 @@ export class Simulation {
         const c = { x: m.cell.x + dx, y: m.cell.y + dy };
         const k = cellKey(c.x, c.y);
         if (otherPath.has(k) || !this.world.believedPassable(c.x, c.y) || !this.truth.passable(c.x, c.y)) continue;
-        if (!this.traffic.isFreeFor(m.id, c.x, c.y) || this.traffic.corridorOf(c) || this.noGo.has(k)) continue;
+        if (!this.traffic.isFreeFor(m.id, c.x, c.y) || this.traffic.corridorOf(c) || this.noGoHas(k)) continue;
         if (dx !== 0 && dy !== 0 && (!this.truth.passable(m.cell.x + dx, m.cell.y) || !this.truth.passable(m.cell.x, m.cell.y + dy))) continue;
         let score = 0;
         for (const pk of otherPath) score += Math.hypot((pk % 4096) - c.x, Math.floor(pk / 4096) - c.y);
@@ -1668,9 +1768,10 @@ export class Simulation {
           const y = c.y + dy;
           const k = cellKey(x, y);
           if (seen.has(k)) continue;
-          seen.add(k);
-          if (!this.world.believedPassable(x, y) || !this.truth.passable(x, y) || this.noGo.has(k)) continue;
+          // A blocked corner cut doesn't make the cell unreachable: it may still be reached straight on.
           if (dx !== 0 && dy !== 0 && (!this.truth.passable(c.x + dx, c.y) || !this.truth.passable(c.x, c.y + dy))) continue;
+          seen.add(k);
+          if (!this.world.believedPassable(x, y) || !this.truth.passable(x, y) || this.noGoHas(k)) continue;
           if (!this.traffic.isFreeFor(m.id, x, y)) continue;
           const cell = { x, y };
           if (!keepClear.has(k) && !spots.has(k) && !this.traffic.corridorOf(cell) && !this.corridorMouths.has(k)) {
@@ -1913,7 +2014,7 @@ export class Simulation {
     const debris = this.debrisOnIdealPath(m, goal);
     if (!debris || this.clearingPlannedFor(debris)) return;
     const ideal = findPath(this.world.known, m.cell, goal, {
-      isBlocked: (x, y) => !this.world.known.passable(x, y) || (this.noGo.has(cellKey(x, y)) && !(x === goal.x && y === goal.y)),
+      isBlocked: (x, y) => !this.world.known.passable(x, y) || (this.noGoHas(cellKey(x, y)) && !(x === goal.x && y === goal.y)),
     });
     // The detour on the fleet's map as it is now (the current path may predate the detection).
     const detour = findPath(this.world.known, m.cell, goal, { isBlocked: this.pathBlocked(m, goal) });
@@ -1940,7 +2041,7 @@ export class Simulation {
   private debrisOnIdealPath(m: Machine, goal: Cell): Cell[] | null {
     if (this.world.debrisCells.size === 0) return null;
     const ideal = findPath(this.world.known, m.cell, goal, {
-      isBlocked: (x, y) => !this.world.known.passable(x, y) || (this.noGo.has(cellKey(x, y)) && !(x === goal.x && y === goal.y)),
+      isBlocked: (x, y) => !this.world.known.passable(x, y) || (this.noGoHas(cellKey(x, y)) && !(x === goal.x && y === goal.y)),
     });
     if (!ideal) return null;
     for (const c of ideal.cells) {
@@ -2019,13 +2120,14 @@ export class Simulation {
     const m = this.machine(req.machineId);
     if (!m) return;
     const valid = (req.options as readonly string[]).includes(result.choice);
-    const lowConfidence = result.provider !== "operator" && result.confidence < this.operatorThreshold;
+    const threshold = this.thresholdFor(req.kind);
+    const lowConfidence = result.provider !== "operator" && result.confidence < threshold;
     if (!valid || result.choice === "request_operator" || lowConfidence) {
       if (result.provider === "operator" && !valid) return;
       const reason = !valid
         ? `invalid choice "${result.choice}"`
         : lowConfidence
-          ? `confidence ${result.confidence.toFixed(2)} < ${this.operatorThreshold.toFixed(2)}`
+          ? `confidence ${result.confidence.toFixed(2)} < ${threshold.toFixed(2)}`
           : "requested";
       if (req.status !== "operator") {
         req.status = "operator";
@@ -2149,7 +2251,7 @@ export class Simulation {
         for (let tries = 0; tries < 10; tries++) {
           const tx = Math.floor(p.pos.x) + this.rng.int(-4, 5);
           const ty = Math.floor(p.pos.y) + this.rng.int(-4, 5);
-          if (this.truth.passable(tx, ty)) {
+          if (this.truth.passable(tx, ty) && !this.blastCells.has(cellKey(tx, ty))) {
             p.target = { x: tx + this.rng.range(0.2, 0.8), y: ty + this.rng.range(0.2, 0.8) };
             break;
           }
@@ -2302,6 +2404,8 @@ export class Simulation {
       m.manual = { by: "operator", throttle: 0, steer: 0, wp: 0, blocked: null, stuckTicks: 0 };
       m.state = "manual";
       m.thought = "Remote operator driving. The fleet treats me as a vehicle it can't predict.";
+      // Machines already this close (a normal convoy gap) aren't a new hazard; only closing in counts.
+      for (const a of this.machines) if (a !== m && Math.hypot(a.pos.x - m.pos.x, a.pos.y - m.pos.y) < 0.85) this.closeAtTakeover.add(`${a.id}:${m.id}`);
       this.log("operator", `The remote operator took manual control of ${m.name}. Its work goes back to the auction.`, m.id);
     } else {
       if (!m.manual) return;
@@ -2338,11 +2442,14 @@ export class Simulation {
       const diff = wrapAngle(want - m.heading);
       m.heading = wrapAngle(m.heading + Math.max(-1.6 * DT, Math.min(1.6 * DT, diff)));
       throttle = Math.abs(diff) > 1 ? 0.3 : 1;
-      // A person stuck nose to nose with a machine that isn't moving backs up a little.
-      if (c.blocked && c.blocked !== "a person ahead") c.stuckTicks++;
+      // A person stuck nose to nose with a machine that isn't moving backs up a little and
+      // gives it time to pass. Once started, the manoeuvre runs its course.
+      if (c.stuckTicks > 40) c.stuckTicks++;
+      else if (c.blocked && c.blocked !== "a person ahead") c.stuckTicks++;
       else c.stuckTicks = 0;
-      if (c.stuckTicks > 40 && c.stuckTicks < 60) throttle = -0.6;
-      else if (c.stuckTicks >= 60) c.stuckTicks = 0;
+      if (c.stuckTicks > 40 && c.stuckTicks <= 70) throttle = -0.6;
+      else if (c.stuckTicks > 70 && c.stuckTicks <= 170) throttle = 0;
+      else if (c.stuckTicks > 170) c.stuckTicks = 0;
     } else {
       const dir = m.speed < -0.01 ? -1 : 1;
       m.heading = wrapAngle(m.heading + c.steer * 1.3 * DT * dir);
@@ -2371,15 +2478,33 @@ export class Simulation {
       const ax = m.pos.x + Math.cos(fwd) * 0.6;
       const ay = m.pos.y + Math.sin(fwd) * 0.6;
       if (!this.truth.passable(Math.floor(ax), Math.floor(ay))) c.blocked = "rock or a wall ahead";
+      else if (this.blastCells.has(cellKey(Math.floor(ax), Math.floor(ay))) && !this.blastCells.has(cellKey(Math.floor(m.pos.x), Math.floor(m.pos.y))))
+        c.blocked = "the blast barrier";
       if (c.blocked) target = 0;
     }
     const accel = (target === 0 ? 1.2 : 0.4) * DT;
     m.speed = m.speed < target ? Math.min(target, m.speed + accel) : Math.max(target, m.speed - accel);
-    m.pos.x += Math.cos(m.heading) * m.speed * DT;
-    m.pos.y += Math.sin(m.heading) * m.speed * DT;
+    // Whatever the input, the body can't go onto rock, water or off the site.
+    const nx = m.pos.x + Math.cos(m.heading) * m.speed * DT;
+    const ny = m.pos.y + Math.sin(m.heading) * m.speed * DT;
+    const lead = Math.sign(m.speed) * 0.45;
+    const ok = (x: number, y: number) => this.truth.passable(Math.floor(x), Math.floor(y));
+    if (ok(nx, ny) && ok(nx + Math.cos(m.heading) * lead, ny + Math.sin(m.heading) * lead)) {
+      m.pos.x = nx;
+      m.pos.y = ny;
+    } else {
+      m.speed = 0;
+      c.blocked ??= "rock or a wall ahead";
+    }
     m.stats.distance += Math.abs(m.speed) * DT * CELL_METERS;
     if (c.by === "operator") m.thought = c.blocked ? `Remote operator driving. Assist holding: ${c.blocked}.` : "Remote operator driving. The fleet treats me as a vehicle it can't predict.";
-    else m.thought = c.blocked ? `Waiting: ${c.blocked}. (Driven by a person; the fleet only sees my GPS.)` : "Wetting the haul road. Driven by a person; the fleet only sees my GPS.";
+    else
+      m.thought =
+        c.stuckTicks > 40
+          ? "Backing up to let the other machine through. (Driven by a person; the fleet only sees my GPS.)"
+          : c.blocked
+            ? `Waiting: ${c.blocked}. (Driven by a person; the fleet only sees my GPS.)`
+            : "Wetting the haul road. Driven by a person; the fleet only sees my GPS.";
     // Reservations: where it is, and the cell it's heading into.
     m.cell = { x: Math.floor(m.pos.x), y: Math.floor(m.pos.y) };
     this.traffic.releaseAllExcept(m.id, null);
@@ -2393,6 +2518,373 @@ export class Simulation {
       this.traffic.tryReserve(m.id, { x: Math.floor(m.pos.x + Math.cos(m.heading + dir) * 0.9), y: Math.floor(m.pos.y + Math.sin(m.heading + dir) * 0.9) });
     }
     this.traffic.updateCorridorOccupancy(m.id);
+  }
+
+  // ------------------------------------------------------------------- upkeep
+
+  /** Fuel the machine needs in hand before it takes another job: a reserve plus one typical job. */
+  private needsFuel(m: Machine): boolean {
+    if (m.spec.flies || m.kind === "water") return false;
+    return m.fuel < (m.kind === "truck" ? 0.25 : 0.2);
+  }
+
+  /** Takes no new work: low fuel, or oil running hot. */
+  needsUpkeep(m: Machine): boolean {
+    if (m.spec.flies || m.kind === "water") return false;
+    return m.job?.type === "refuel" || m.job?.type === "service" || this.needsFuel(m) || m.hydTemp >= HYD_WATCH;
+  }
+
+  /** Burn fuel and move the oil temperature toward what the machine is doing. */
+  private wear(m: Machine): void {
+    if (m.spec.flies || m.kind === "water" || m.broken) return;
+    const top = m.spec.speed / CELL_METERS;
+    const moving = Math.abs(m.speed) > 0.01;
+    const working = m.state === "loading" || m.state === "digging" || m.state === "dumping" || (m.job?.type === "serve" && m.job.phase === "working" && m.state !== "waiting_load");
+    const parked = m.state === "parked" || m.state === "servicing" || m.state === "refueling";
+    const rate = { truck: 1e-4, loader: 1.2e-4, excavator: 1.1e-4, drone: 0, water: 0 }[m.kind];
+    const burn = parked ? 0 : moving ? rate * (0.4 + 0.6 * Math.min(1, Math.abs(m.speed) / top)) * (m.load ? 1.4 : 1) : working ? rate * 0.8 : rate * 0.15;
+    m.fuel = Math.max(0.02, m.fuel - burn);
+    let target = parked ? 40 : working ? 72 : moving ? 62 + (m.load ? 8 : 0) : 50;
+    if (m.fault) target += 55;
+    // On its way to the workshop it is driven gently, empty: the oil stops climbing.
+    if (m.job?.type === "service") target = Math.min(target, 80);
+    m.hydTemp += (target - m.hydTemp) * 0.002;
+    if (m.hydTemp >= HYD_FAIL) {
+      this.log("warning", `${m.name}: hydraulic failure at ${m.hydTemp.toFixed(0)} °C. It should have gone to the workshop sooner.`, m.id);
+      this.breakMachine(m.id);
+    }
+  }
+
+  /** Seconds until the oil reaches the failure temperature at the current trend (null: it won't). */
+  private secondsToFailure(m: Machine): number | null {
+    const target = 72 + (m.fault ? 55 : 0);
+    if (target <= HYD_FAIL) return null;
+    return Math.log((target - m.hydTemp) / (target - HYD_FAIL)) / 0.002 / TICK_HZ;
+  }
+
+  /** Send machines that need it to the fuel bay or the workshop, before they take more work. */
+  private upkeep(): void {
+    for (const m of this.machines) {
+      if (m.spec.flies || m.kind === "water" || this.offline(m) || m.pendingDecision) continue;
+      if (m.job?.type === "refuel" || m.job?.type === "service") continue;
+      const free = !m.job || m.job.type === "park";
+      // A loader running warm hands its pile over if another loader is free to take it.
+      const relief =
+        m.job?.type === "serve" &&
+        this.machines.some((o) => o !== m && o.kind === "loader" && this.isAvailable(o) && Number.isFinite(this.cost(o.cell, (m.job as { spot: Cell }).spot)));
+      if (m.hydTemp >= HYD_PULL || (m.hydTemp >= HYD_WATCH && (free || relief))) {
+        const eta = this.secondsToFailure(m);
+        const reason = `hydraulic oil at ${m.hydTemp.toFixed(0)} °C and rising`;
+        if (m.job) this.abortJob(m, reason);
+        m.job = { type: "service", phase: "to_bay", timer: 0, reason };
+        m.thought = `My ${reason} (normal is about 70). Going to the workshop before it fails${eta !== null ? ` (in about ${Math.round(eta)} s at this rate)` : ""}.`;
+        this.log("warning", `${m.id}: ${reason}${eta !== null ? `, failure predicted in ~${Math.round(eta)} s` : ""}. Taken off work and sent to the workshop.`, m.id);
+        continue;
+      }
+      const lowWorking = (m.job?.type === "serve" || m.job?.type === "clear") && m.fuel < 0.1;
+      if ((free && this.needsFuel(m)) || lowWorking) {
+        if (m.job) this.abortJob(m, "low on fuel");
+        const spot = this.chooseFuelSpot(m);
+        m.job = { type: "refuel", phase: "to_bay", spot, from: m.fuel };
+        m.thought = `Fuel at ${Math.round(m.fuel * 100)}%: not enough for another full job and a reserve. Refuelling first.`;
+        this.log("auction", `${m.id} goes to refuel (${Math.round(m.fuel * 100)}%); it takes no new work until it's done.`, m.id);
+      }
+    }
+  }
+
+  private chooseFuelSpot(m: Machine): Cell {
+    const spots = this.site.fuelBay;
+    const taken = (c: Cell) =>
+      this.machines.some((o) => o !== m && ((o.job?.type === "refuel" && o.job.spot.x === c.x && o.job.spot.y === c.y) || (o.cell.x === c.x && o.cell.y === c.y)));
+    return spots.find((c) => !taken(c)) ?? spots[this.machines.indexOf(m) % spots.length]!;
+  }
+
+  private runRefuel(m: Machine, job: Extract<Job, { type: "refuel" }>): boolean {
+    if (job.phase === "to_bay") {
+      const r = this.drive(m, job.spot);
+      if (r === "arrived") {
+        job.phase = "fueling";
+        m.thought = "Filling up at the fuel bay.";
+      }
+      return true;
+    }
+    m.state = "refueling";
+    this.brake(m);
+    m.fuel = Math.min(1, m.fuel + 0.005);
+    if (m.fuel >= 1) {
+      this.log("info", `${m.id} refuelled: ${Math.round(job.from * 100)}% → 100%. Back in the auction.`, m.id);
+      m.job = null;
+      m.thought = "Tank full; ready for work.";
+    }
+    return true;
+  }
+
+  private runService(m: Machine, job: Extract<Job, { type: "service" }>): boolean {
+    if (job.phase === "to_bay") {
+      const r = this.drive(m, this.site.serviceBay);
+      if (r === "arrived") {
+        job.phase = "servicing";
+        job.timer = 30 * TICK_HZ;
+        m.thought = `In the workshop: ${job.reason}.`;
+      }
+      return true;
+    }
+    m.state = "servicing";
+    this.brake(m);
+    if (--job.timer > 0) return true;
+    const found = m.fault ? "a failing hydraulic pump seal, replaced" : "nothing wrong; the oil was hot from hard work";
+    m.fault = false;
+    m.hydTemp = 50;
+    m.job = null;
+    m.thought = `Serviced: ${found}. Back in service.`;
+    this.log("info", `${m.id} serviced: ${found}. Back in the auction.`, m.id);
+    return true;
+  }
+
+  // ------------------------------------------------------------------ blasting
+
+  private scheduleBlast(cell: Cell, radius: number, seconds: number): void {
+    if (this.blast) {
+      this.log("warning", "A blast is already scheduled; call it off first.");
+      return;
+    }
+    if (!this.truth.passable(cell.x, cell.y) && this.truth.get(cell.x, cell.y) !== Terrain.Rock) {
+      this.log("warning", `Can't blast at (${cell.x},${cell.y}).`);
+      return;
+    }
+    const r = Math.max(1, Math.min(6, Math.round(radius)));
+    this.blast = {
+      center: { ...cell },
+      radius: r,
+      phase: "clearing",
+      declaredTick: this.tick,
+      fireTick: this.tick + Math.max(5, Math.round(seconds * TICK_HZ)),
+      firedTick: null,
+      allClearTick: null,
+      heldBy: null,
+    };
+    for (let y = cell.y - r; y <= cell.y + r; y++)
+      for (let x = cell.x - r; x <= cell.x + r; x++) if ((x - cell.x) ** 2 + (y - cell.y) ** 2 <= r * r + 0.5) this.blastCells.add(cellKey(x, y));
+    this.zoneChanged();
+    const inside = this.machines.filter((m) => this.inBlastZone(m)).map((m) => m.id);
+    this.log(
+      "warning",
+      `Blast declared at (${cell.x},${cell.y}), radius ${r * CELL_METERS} m, firing in ${Math.round(seconds)} s at the earliest. Exclusion zone set${inside.length ? `; clearing ${inside.join(", ")}` : ""}.`,
+    );
+    // The shot-firer's guards walk anyone inside out of the zone.
+    for (const p of this.people) {
+      if (!this.blastCells.has(cellKey(Math.floor(p.pos.x), Math.floor(p.pos.y)))) continue;
+      const out = this.nearestOutside({ x: Math.floor(p.pos.x), y: Math.floor(p.pos.y) }, (x, y) => this.truth.passable(x, y));
+      if (out) {
+        p.target = cellCenter(out);
+        p.pause = 0;
+      }
+    }
+  }
+
+  /** The zone appeared or lifted: every cached route and plan is stale. */
+  private zoneChanged(): void {
+    this.blastSerial++;
+    this.pathCostCache.clear();
+    this.routeStallCache.clear();
+    for (const m of this.machines) if (!m.spec.flies && !m.manual) m.mapVersion = -1;
+  }
+
+  private endBlast(text: string): void {
+    this.blast = null;
+    this.blastCells.clear();
+    this.zoneChanged();
+    for (const m of this.machines) if (m.hold?.why.startsWith("Blast")) m.hold = null;
+    this.log("info", text);
+  }
+
+  /** A machine's body is in the zone (by GPS: this is the shot-firer's check, not the planner's). */
+  private inBlastZone(m: Machine): boolean {
+    if (m.spec.flies) return false;
+    const b = this.blast;
+    if (!b) return false;
+    if (this.blastCells.has(cellKey(m.cell.x, m.cell.y))) return true;
+    // Any part of its body over a zone cell.
+    const half = 0.4;
+    for (const x of [Math.floor(m.pos.x - half), Math.floor(m.pos.x + half)])
+      for (const y of [Math.floor(m.pos.y - half), Math.floor(m.pos.y + half)]) if (this.blastCells.has(cellKey(x, y))) return true;
+    return false;
+  }
+
+  private updateBlast(): void {
+    const b = this.blast;
+    if (!b) return;
+    if (b.phase === "fired") {
+      if (this.tick >= b.allClearTick!) this.endBlast(`All clear at (${b.center.x},${b.center.y}): the dust has settled and the zone is open. The fleet resumes.`);
+      return;
+    }
+    if (this.tick < b.fireTick) return;
+    const machine = this.machines.find((m) => this.inBlastZone(m));
+    const person = this.people.find((p) => Math.hypot(p.pos.x - (b.center.x + 0.5), p.pos.y - (b.center.y + 0.5)) < b.radius + 1);
+    const held = machine ? `${machine.id} is still inside` : person ? "a person is inside the zone" : null;
+    if (held) {
+      if (b.heldBy !== held) {
+        b.heldBy = held;
+        this.log("warning", `Blast held: ${held}.`);
+      }
+      // Nobody waits forever: after three minutes past the countdown, the shot is postponed.
+      if (this.tick - b.fireTick > 180 * TICK_HZ) this.endBlast(`Blast at (${b.center.x},${b.center.y}) postponed: the zone could not be cleared (${held}).`);
+      return;
+    }
+    b.phase = "fired";
+    b.heldBy = null;
+    b.firedTick = this.tick;
+    b.allClearTick = this.tick + 15 * TICK_HZ;
+    this.log("warning", `💥 Blast fired at (${b.center.x},${b.center.y}). Waiting 15 s for the dust and fumes before the all-clear.`);
+    // Fresh broken rock for a pile in range.
+    for (const p of this.piles) {
+      if (Math.hypot(p.def.truckSpot.x - b.center.x, p.def.truckSpot.y - b.center.y) > b.radius + 3) continue;
+      p.tonnes += 120;
+      this.log("info", `The blast broke 120 t of fresh ${p.def.material} for ${p.def.name}.`);
+    }
+    // Fly-rock: one boulder lands on a road inside the zone. The fleet finds it after the all-clear.
+    const spots = new Set<number>();
+    for (const p of this.piles) for (const c of [p.def.loaderSpot, p.def.truckSpot, ...p.def.altTruckSpots]) spots.add(cellKey(c.x, c.y));
+    for (const d of this.dumps) spots.add(cellKey(d.def.dumpSpot.x, d.def.dumpSpot.y));
+    const roads = [...this.blastCells]
+      .sort((a, c) => a - c)
+      .filter((k) => {
+        const { x, y } = keyToCell(k);
+        return this.truth.get(x, y) === Terrain.Road && !spots.has(k) && !this.traffic.ownerOf(x, y) && !this.traffic.corridorOf({ x, y });
+      });
+    if (roads.length) {
+      const { x, y } = keyToCell(roads[this.rng.int(0, roads.length)]!);
+      this.placedDebris.set(cellKey(x, y), this.truth.get(x, y));
+      this.truth.set(x, y, Terrain.Rock);
+      this.log("info", `Fly-rock landed on the road at (${x},${y}).`);
+    }
+  }
+
+  /** Nearest cell outside the zone that `ok` accepts, breadth-first from `from` (through the zone). */
+  private nearestOutside(from: Cell, ok: (x: number, y: number) => boolean): Cell | null {
+    const seen = new Set<number>([cellKey(from.x, from.y)]);
+    let frontier: Cell[] = [from];
+    for (let depth = 0; depth < 30 && frontier.length; depth++) {
+      const next: Cell[] = [];
+      for (const c of frontier)
+        for (const [dx, dy] of NEIGHBORS8) {
+          const x = c.x + dx;
+          const y = c.y + dy;
+          const k = cellKey(x, y);
+          if (seen.has(k)) continue;
+          if (dx !== 0 && dy !== 0 && (!this.truth.passable(c.x + dx, c.y) || !this.truth.passable(c.x, c.y + dy))) continue;
+          seen.add(k);
+          if (!this.truth.passable(x, y) || !this.world.believedPassable(x, y)) continue;
+          if (!this.blastCells.has(k) && ok(x, y)) return { x, y };
+          next.push({ x, y });
+        }
+      frontier = next;
+    }
+    return null;
+  }
+
+  /** Where the machine's current job needs it to be. */
+  private jobDestination(m: Machine): Cell | null {
+    const j = m.job;
+    if (!j) return null;
+    switch (j.type) {
+      case "haul":
+        return j.phase === "to_pile" || j.phase === "loading" ? j.spot : this.dump(j.dumpId)!.def.dumpSpot;
+      case "dispose":
+        return this.dump(j.dumpId)!.def.dumpSpot;
+      case "serve":
+        return j.spot;
+      case "clear":
+        return this.clearTarget(j.targetId)!.def.workSpot;
+      case "park":
+        return j.spot;
+      case "refuel":
+        return j.spot;
+      case "service":
+        return this.site.serviceBay;
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * Blast rules for one machine, before its job runs. Inside the zone: drop work that
+   * keeps it there and drive out. Outside, with work inside: wait (off the ramp) for the all-clear.
+   * Returns true when it handled the machine this tick.
+   */
+  private blastHold(m: Machine): boolean {
+    if (m.spec.flies) return false;
+    const b = this.blast!;
+    const here = cellKey(m.cell.x, m.cell.y);
+    if (this.blastCells.has(here)) {
+      const dest = this.jobDestination(m);
+      if (m.job && (!dest || this.blastCells.has(cellKey(dest.x, dest.y)))) {
+        this.abortJob(m, "leaving the blast zone");
+        this.log("traffic", `${m.id} drops its work and leaves the blast zone at (${b.center.x},${b.center.y}).`, m.id);
+      }
+      if (m.job) return false; // its work is outside: driving there takes it out
+      if (!m.hold || this.blastCells.has(cellKey(m.hold.cell.x, m.hold.cell.y))) {
+        const out = this.nearestOutside(m.cell, (x, y) => this.traffic.isFreeFor(m.id, x, y) && !this.traffic.corridorOf({ x, y }) && !this.corridorMouths.has(cellKey(x, y)));
+        if (!out) {
+          m.thought = "Blast declared, but I see no way out of the zone. Waiting for help.";
+          m.state = "queued";
+          this.brake(m);
+          return true;
+        }
+        m.hold = { cell: out, until: this.tick + 600, why: "Blast declared: leaving the exclusion zone." };
+        m.path = [];
+        m.thought = m.hold.why;
+      }
+      this.drive(m, m.hold.cell);
+      return true;
+    }
+    const dest = this.jobDestination(m);
+    if (!dest || !this.blastCells.has(cellKey(dest.x, dest.y))) {
+      if (!m.job && m.thought.startsWith("Blast declared: leaving")) m.thought = "Out of the blast zone; waiting for the all-clear.";
+      return false;
+    }
+    // Work is behind the barrier. Finish the step to a cell centre, then wait; never on the ramp.
+    if (!this.atCellCenter(m)) {
+      this.moveToward(m, cellCenter(m.cell));
+      m.state = "driving";
+      return true;
+    }
+    if (!m.hold && this.blocksCorridor(m) && this.vacate(m, new Set(), "Blast: waiting for the all-clear off the ramp.", 600)) {
+      this.drive(m, m.hold!.cell);
+      return true;
+    }
+    if (m.hold?.why.startsWith("Blast")) {
+      this.drive(m, m.hold.cell);
+      return true;
+    }
+    this.traffic.releaseAllExcept(m.id, m.cell);
+    m.path = [];
+    m.state = "queued";
+    this.brake(m);
+    const left = b.phase === "fired" ? Math.ceil((b.allClearTick! - this.tick) / TICK_HZ) : null;
+    m.thought = left !== null ? `Blast fired; all-clear in ${left} s. My work is inside the zone.` : `Waiting for the blast at (${b.center.x},${b.center.y}): my work is inside the exclusion zone.`;
+    return true;
+  }
+
+  /** Task note while a blast holds it up: its pile, dump or route is behind the barrier. */
+  private blastNote(t: TaskRuntime): string | null {
+    const b = this.blast;
+    if (!b || t.status === "done") return null;
+    const where = `blast at (${b.center.x},${b.center.y})`;
+    const when = b.phase === "fired" ? `all-clear in ${Math.max(0, Math.ceil((b.allClearTick! - this.tick) / TICK_HZ))} s` : b.heldBy ? `held: ${b.heldBy}` : "zone being cleared";
+    const inZone = (c: Cell) => this.blastCells.has(cellKey(c.x, c.y));
+    if (t.spec.kind === "haul") {
+      const pile = this.pile(t.spec.from);
+      const dump = this.dump(t.spec.to);
+      if (!pile || !dump) return null;
+      if (inZone(pile.def.truckSpot) || inZone(dump.def.dumpSpot) || !Number.isFinite(this.cost(pile.def.truckSpot, dump.def.dumpSpot)))
+        return `waiting: ${where}, ${when}`;
+    }
+    if (t.spec.kind === "clear") {
+      const target = this.clearTarget(t.spec.target);
+      if (target && inZone(target.def.workSpot)) return `waiting: ${where}, ${when}`;
+    }
+    return null;
   }
 
   /** A manual vehicle whose body is close to the centre of `c` (another machine than `m`). */
@@ -2547,8 +3039,12 @@ export class Simulation {
       for (const b of this.machines) {
         if (!b.manual || b === a) continue;
         const d = Math.hypot(a.pos.x - b.pos.x, a.pos.y - b.pos.y);
-        if (d > 0.75) continue;
         const key = `${a.id}:${b.id}`;
+        if (this.closeAtTakeover.has(key)) {
+          if (d > 0.85) this.closeAtTakeover.delete(key);
+          continue;
+        }
+        if (d > 0.75) continue;
         if ((this.incidentCooldown.get(key) ?? -1) > this.tick) continue;
         this.incidentCooldown.set(key, this.tick + 100);
         this.metrics.incidents++;
@@ -2581,6 +3077,11 @@ const WATER_ROUTE: Vec2[] = [
   { x: 24.5, y: 20.5 },
   { x: 12.5, y: 20.5 },
 ];
+
+/** Hydraulic oil thresholds, °C: no new work, pulled off work, failure. */
+export const HYD_WATCH = 85;
+export const HYD_PULL = 95;
+export const HYD_FAIL = 110;
 
 export function jobTaskId(job: Job | null): string | null {
   if (!job) return null;

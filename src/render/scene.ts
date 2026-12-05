@@ -51,6 +51,8 @@ export const STATE_COLORS: Record<MachineState, number> = {
   broken: 0xff4d4f,
   nolink: 0xff9f43,
   manual: 0x00d1b2,
+  refueling: 0x4fb3ff,
+  servicing: 0x4fb3ff,
 };
 
 const MACHINE_COLORS: Record<string, number> = {
@@ -230,6 +232,32 @@ export class SceneView {
     const workshop = buildWorkshop();
     workshop.position.set(16, 0, 28);
     this.overlay.add(workshop);
+    // Fuel bay: a canopy over the pumps at the end of the spur.
+    if (sim.site.fuelBay.length) {
+      const bay = new THREE.Group();
+      const xs = sim.site.fuelBay.map((c) => c.x + 0.5);
+      const zs = sim.site.fuelBay.map((c) => c.y + 0.5);
+      const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+      const cz = Math.max(...zs) + 0.55;
+      const width = Math.max(...xs) - Math.min(...xs) + 1.2;
+      const steel = new THREE.MeshStandardMaterial({ color: 0xb9c0c8, roughness: 0.5, metalness: 0.4 });
+      const canopy = new THREE.Mesh(new THREE.BoxGeometry(width, 0.08, 1.4), new THREE.MeshStandardMaterial({ color: 0x2f6fb3, roughness: 0.6 }));
+      canopy.position.set(cx, 1.35, cz - 0.5);
+      canopy.castShadow = true;
+      bay.add(canopy);
+      for (const x of xs) {
+        const pump = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.6, 0.18), steel);
+        pump.position.set(x, 0.3, cz);
+        pump.castShadow = true;
+        bay.add(pump);
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.35, 0.06), steel);
+        post.position.set(x, 0.68, cz + 0.1);
+        bay.add(post);
+      }
+      bay.position.y = elevation(cx, cz);
+      this.overlay.add(bay);
+      this.addTextLabel("Fuel", cx, elevation(cx, cz) + 1.9, cz - 0.5, "site-label");
+    }
     const spoil = new THREE.Mesh(
       new THREE.ConeGeometry(2.4, 1.6, 9),
       new THREE.MeshStandardMaterial({ color: 0x7a6650, flatShading: true, roughness: 1 }),
@@ -697,6 +725,10 @@ export class SceneView {
   private overlayObjects: THREE.Object3D[] = [];
   private readonly reusable = {
     noGoMat: new THREE.MeshBasicMaterial({ color: 0xff4d4f, transparent: true, opacity: 0.18, depthWrite: false }),
+    blastMat: new THREE.MeshBasicMaterial({ color: 0xff8a00, transparent: true, opacity: 0.3, depthWrite: false }),
+    blastRingMat: new THREE.MeshBasicMaterial({ color: 0xffb020, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false }),
+    blastCloudMat: new THREE.MeshLambertMaterial({ color: 0x9c8466, transparent: true, opacity: 0.7, depthWrite: false }),
+    blastSphere: new THREE.SphereGeometry(1, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2),
     debrisMat: new THREE.MeshBasicMaterial({ color: 0xff4d4f, wireframe: true }),
     personTrackMat: new THREE.MeshBasicMaterial({ color: 0x5ce1e6, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false }),
     unknownTrackMat: new THREE.MeshBasicMaterial({ color: 0xf2c14e, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false }),
@@ -720,11 +752,46 @@ export class SceneView {
     // No-go zones.
     for (let y = 0; y < sim.truth.height; y++)
       for (let x = 0; x < sim.truth.width; x++) {
-        if (!sim.isNoGo(x, y)) continue;
+        if (!sim.isNoGo(x, y) || sim.blastCells.has(cellKey(x, y))) continue;
         const m = new THREE.Mesh(this.reusable.cellBox, this.reusable.noGoMat);
         m.position.set(x + 0.5, elevation(x + 0.5, y + 0.5) + 0.08, y + 0.5);
         add(m);
       }
+
+    // Blast exclusion zone: pulsing amber while it is cleared, a dust cloud once fired.
+    const blast = sim.blast;
+    if (blast) {
+      const cx = blast.center.x + 0.5;
+      const cz = blast.center.y + 0.5;
+      const fired = blast.phase === "fired";
+      this.reusable.blastMat.opacity = fired ? 0.15 : 0.22 + 0.12 * Math.sin(this.time * 5);
+      for (const k of sim.blastCells) {
+        const x = k % 4096;
+        const y = Math.floor(k / 4096);
+        const m = new THREE.Mesh(this.reusable.cellBox, this.reusable.blastMat);
+        m.position.set(x + 0.5, elevation(x + 0.5, y + 0.5) + 0.09, y + 0.5);
+        add(m);
+      }
+      const ring = new THREE.Mesh(new THREE.RingGeometry(blast.radius + 0.45, blast.radius + 0.6, 64).rotateX(-Math.PI / 2), this.reusable.blastRingMat);
+      ring.position.set(cx, elevation(cx, cz) + 0.25, cz);
+      add(ring);
+      if (fired) {
+        // Seconds since the shot, from the sim clock (so it pauses and replays with it).
+        const t = (sim.tick - blast.firedTick!) / 10;
+        const life = ((blast.allClearTick! - blast.firedTick!) / 10) || 15;
+        const cloud = new THREE.Mesh(this.reusable.blastSphere, this.reusable.blastCloudMat);
+        const r = (blast.radius + 1) * Math.min(1, 0.25 + t * 1.2);
+        cloud.scale.set(r, r * (0.7 + Math.min(0.5, t * 0.2)), r);
+        cloud.position.set(cx, elevation(cx, cz), cz);
+        this.reusable.blastCloudMat.opacity = 0.75 * Math.max(0, 1 - t / life);
+        add(cloud);
+        if (t < 0.6) {
+          const flash = new THREE.PointLight(0xffc070, 60 * (1 - t / 0.6), 30);
+          flash.position.set(cx, elevation(cx, cz) + 2, cz);
+          add(flash);
+        }
+      }
+    }
 
     // Ramp corridor state.
     const corridor = sim.traffic.corridorStates(sim.tick)[0];

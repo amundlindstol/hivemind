@@ -88,6 +88,27 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
   stops in the one cell it already holds (it can't get new reservations), its job goes
   back to the auction, its scans stop reaching the shared map, and others route around
   it. The link comes back on its own and it rejoins the work.
+- **Learning from the operator** (Decisions tab): every hand-over is a labelled
+  example, the engine's answer next to the operator's. Per kind of decision it counts
+  agreements and overrides; where the operator kept agreeing, it suggests the
+  threshold that would have decided those cases without a call, and how many calls
+  that saves. One click applies it as a recorded command. Overrides keep the
+  hand-overs, and decisions about people are never relaxed this way.
+- **⛽ Fuel and 🌡 hydraulics:** every ground machine burns fuel and has an oil
+  temperature (on its card). Below a reserve plus one typical job, a machine takes
+  no new work and drives to the fuel bay; T3 starts the shift at 30%, so it does this
+  in the first mission. Press **🌡 Fault** on a machine's card to start a hydraulic
+  fault: the oil climbs, at 85 °C it gets no new work (a loader hands its pile to a
+  free one), at 95 °C it is pulled off work with a predicted time to failure, and the
+  workshop fixes it. Left alone it fails at 110 °C, as a remote-driven machine will
+  if you ignore the warning in the driving bar.
+- **💥 Blast:** click the ground to declare a blast. A 15 m exclusion zone goes up:
+  nobody plans into it, machines inside drop work that keeps them there and drive
+  out, people are walked out, and work behind the barrier waits (off the one-lane
+  ramp). The shot fires after 30 s, but only once nothing is inside; it is held for
+  anyone who wanders in, and postponed after 3 minutes. 15 s of dust later comes the
+  all-clear and the fleet resumes. A blast near a pile adds 120 t of broken rock, and
+  fly-rock lands on a road: the fleet has to find it.
 - **🚚 Manned truck** (key `m`): a person drives a water truck up and down the
   main road. It isn't in the fleet's plan; the controller only knows its GPS
   position, so autonomous machines give it room: they don't take a cell it is about
@@ -190,7 +211,7 @@ tests/           vitest: determinism, safety, recovery, planning, validation, se
 
 ```bash
 npm test                     # unit + scenario tests
-npm run fuzz -- 60           # 60 seeds of random people, debris, breakdowns, dust, radio loss and mission changes
+npm run fuzz -- 60           # 60 seeds of random people, debris, breakdowns, dust, radio loss, blasts, faults, takeovers and mission changes
 npm run showcase:headless    # the showcase script without a browser
 npm run eval                 # compare decision engines on labelled cases
 npm run build && npm run smoke   # a real browser runs a mission on the built app
@@ -211,6 +232,10 @@ npm run build && npm run smoke   # a real browser runs a mission on the built ap
 - **Degrade safely:** a machine that loses its radio finishes the one cell it holds
   and stops; dust lowers speed rather than hope; a 360° proximity ring covers the
   cameras' blind spots, so nothing moves off with a person beside it.
+- **Predictive maintenance:** a trend in a signal (oil temperature) takes a machine
+  out of the auction before it breaks, instead of a breakdown taking its work away.
+- **Blast procedures:** the exclusion zone is a hard rule in the planner, and the shot
+  is fired by a check of the zone itself (positions and people), not by a timer alone.
 - **Mixed fleets:** real sites keep manned machines. They aren't in the plan, so the
   fleet keeps a margin around anything it can only see by GPS, including a machine a
   remote operator has taken over.

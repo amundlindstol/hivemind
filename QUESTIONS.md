@@ -194,3 +194,48 @@ people, machines and impassable ground: it can't be switched off.
   screen.
 - **Questions:** should the assist be switchable (to show the fleet coping with a
   careless driver)? Should a remote-driven machine count against the challenge?
+
+## 18. Blasting
+
+A blast is declared with a 15 m zone (radius 3 cells) and a 30 s countdown; it fires
+when the countdown is over and the zone is empty, is held while anything is inside,
+and is postponed after 3 minutes held. The all-clear is 15 s after the shot. A
+blast within reach of a pile adds 120 t; one fly-rock lands on a road inside the zone.
+The "is anything inside" check uses machine positions and real people (the
+shot-firer's guards), not the fleet's perception.
+
+- **Default:** fixed radius and countdown in the UI; one blast at a time; the
+  drone ignores the zone; no blast in the challenge.
+- **Questions:** should radius and countdown be adjustable in the UI? Should a real
+  re-entry inspection (say, by the drone) be required before the all-clear? Should
+  the LLM planner be able to schedule a blast as part of a mission?
+
+## 19. Fuel and predictive maintenance
+
+Fuel burns with speed, load and work; the starting levels are fixed per machine
+(T3 at 30% so a refuel shows up in the first mission). Trucks need 25% to take a
+new trip, loaders and the excavator 20%; a loader or excavator below 10% mid-job is
+relieved. A fuel bay (two pumps) was added on a spur off the main road by the depot.
+Oil temperature follows the work with a 50 s time constant; a fault adds 55 °C to
+where it settles. Thresholds: 85 °C no new work (a loader hands over if another is
+free), 95 °C pulled off work, 110 °C failure. Service takes 30 s at the workshop
+door. Remote-driven machines aren't pulled: the operator sees the warning instead.
+
+- **Default:** as above; faults only come from the 🌡 button (and the fuzz).
+- **Questions:** should faults also appear on their own (a seeded wear model)?
+  Should fuel and temperature be in the LLM planner's context, so it can say "T3
+  will refuel first"?
+
+## 20. Learning from operator overrides
+
+Suggestions need 4 answered hand-overs with a real engine answer for that kind of
+decision. The suggested threshold is the lowest engine confidence the operator
+agreed with that is above every override's confidence (rounded down to 0.01, not
+below 0.3), and only if it saves at least 3 calls. Hazard responses (people) are
+never relaxed. Thresholds are per decision kind, not per engine.
+
+- **Default:** suggest only; a click applies it (a `setThreshold` command, so it
+  replays). No automatic tightening when the operator overrides: the note says to
+  keep handing those over.
+- **Questions:** should thresholds be per engine too (Claude vs rules vs Jev)? Should
+  the learning persist across sessions (e.g. saved on the server)?

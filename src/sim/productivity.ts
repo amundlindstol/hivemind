@@ -19,6 +19,7 @@ export const TIME_GROUPS: TimeGroup[] = [
   { label: "safety stop / deciding", color: "#ff5fd2", states: ["estop", "awaiting_decision", "awaiting_operator"] },
   { label: "idle / parked", color: "#5b6672", states: ["idle", "parked"] },
   { label: "broken", color: "#ff4d4f", states: ["broken"] },
+  { label: "fuel / service", color: "#4fb3ff", states: ["refueling", "servicing"] },
 ];
 
 export type Bottleneck = "gathering" | "loader" | "traffic" | "trucks" | "balanced";

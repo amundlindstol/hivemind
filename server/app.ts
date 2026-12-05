@@ -10,11 +10,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { gzipSync } from "node:zlib";
 import { PlanRequestSchema } from "../src/ai/brief";
-import { UpstreamError, decideWithClaude, explainWithClaude, planWithClaude } from "./anthropic";
+import { UpstreamError, decideWithClaude, explainWithClaude, planWithClaude, reportWithClaude } from "./anthropic";
 import { config } from "./config";
 import { decideWithJev } from "./jev";
 import { RateLimiter } from "./rateLimit";
-import { DecideRequestSchema, ExplainRequestSchema } from "./schemas";
+import { DecideRequestSchema, ExplainRequestSchema, ReportRequestSchema } from "./schemas";
 
 const DIST = resolve("dist");
 const MIME: Record<string, string> = {
@@ -104,6 +104,15 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     const gate = limiter.check(clientIp(req));
     if (!gate.ok) return send(res, 429, { error: gate.reason });
     return send(res, 200, await explainWithClaude(parsed.data));
+  }
+
+  if (path === "/api/report") {
+    const parsed = ReportRequestSchema.safeParse(body);
+    if (!parsed.success) return send(res, 400, { error: "Invalid report request", issues: parsed.error.issues.slice(0, 5) });
+    if (!config.anthropicKey) return send(res, 503, { error: "Claude is not configured on the server." });
+    const gate = limiter.check(clientIp(req));
+    if (!gate.ok) return send(res, 429, { error: gate.reason });
+    return send(res, 200, await reportWithClaude(parsed.data));
   }
 
   send(res, 404, { error: "Not found" });
