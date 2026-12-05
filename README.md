@@ -122,7 +122,11 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
   Machines never read ground truth; the grading is only for you.
 - **Layers:** sensors, fleet beliefs, map freshness, cell reservations.
 - **Decisions tab:** every decision with engine, latency, cost, and the rule engine's
-  shadow answer for comparison.
+  shadow answer for comparison. Below it, **calibration**: each engine answers the 21
+  hand-labelled cases and a reliability diagram shows whether its stated confidence
+  matches how often it's right (the hand-over threshold depends on that), with
+  expected calibration error, Brier score and unsafe answers. Rules score instantly;
+  Claude and Jev on a click when the server has their keys.
 - **Productivity tab:** tonnes per hour and where each machine's time goes
   (working, queueing at the loader, traffic, safety stops), with a loader-bound or
   truck-bound verdict. Try the same haul with 2 trucks and with 4.

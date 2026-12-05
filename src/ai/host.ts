@@ -139,24 +139,10 @@ export class AiHost {
 
     if (this.engine !== "rules") {
       try {
-        const r = await fetch(`${this.apiBase}/decide`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            provider: this.engine,
-            kind: req.kind,
-            question: req.question,
-            briefing: describeDecisionKind(req.kind),
-            options: req.options,
-            context: req.context,
-          }),
-          signal: AbortSignal.timeout(6000),
-        });
-        const body = (await r.json()) as { choice?: string; confidence?: number; rationale?: string; usage?: UsageInfo; error?: string };
-        if (!r.ok || !body.choice) throw new Error(body.error ?? `HTTP ${r.status}`);
-        decision = { choice: body.choice, confidence: body.confidence ?? 0.5, rationale: body.rationale ?? "" };
+        const r = await this.askRemote(this.engine, req, 6000);
+        decision = r.decision;
         engine = this.engine;
-        costUsd = body.usage?.costUsd ?? 0;
+        costUsd = r.costUsd;
       } catch (e) {
         fallback = e instanceof Error ? e.message : String(e);
         decision = { ...shadow, rationale: `${shadow.rationale} (fallback: ${fallback})` };
@@ -176,6 +162,26 @@ export class AiHost {
     if (decision.choice === shadow.choice) s.agreeWithRules++;
     if (decision.choice === "request_operator" || decision.confidence < sim.operatorThreshold) s.escalated++;
     this.emit();
+  }
+
+  /** One typed decision from a remote engine (Claude or Jev). Throws on any failure. */
+  async askRemote(engine: "claude" | "jev", req: DecisionRequest, timeoutMs = 15_000): Promise<{ decision: Decision; costUsd: number }> {
+    const r = await fetch(`${this.apiBase}/decide`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        provider: engine,
+        kind: req.kind,
+        question: req.question,
+        briefing: describeDecisionKind(req.kind),
+        options: req.options,
+        context: req.context,
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const body = (await r.json()) as { choice?: string; confidence?: number; rationale?: string; usage?: UsageInfo; error?: string };
+    if (!r.ok || !body.choice) throw new Error(body.error ?? `HTTP ${r.status}`);
+    return { decision: { choice: body.choice, confidence: body.confidence ?? 0.5, rationale: body.rationale ?? "" }, costUsd: body.usage?.costUsd ?? 0 };
   }
 
   /** The remote operator (the user) answers a hand-over. */

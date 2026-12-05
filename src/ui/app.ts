@@ -5,6 +5,7 @@
 import { planOffline } from "../ai/offlinePlanner";
 import { decideByRules } from "../ai/providers/rules";
 import { AiHost, type DecisionEngine, type PlannerMode, type PlannerTrace } from "../ai/host";
+import { CASES, type CalibrationPoint, type CalibrationResult, caseRequest, scoreAnswer, summarize } from "../ai/calibration";
 import type { Explanation } from "../ai/explain";
 import type { MissionPlan } from "../ai/schema";
 import { Director, type DirectorApi, SHOWCASE } from "../director";
@@ -78,6 +79,59 @@ const STATE_LABEL: Record<string, string> = {
   nolink: "no link",
 };
 
+const CALIB_COLORS: Record<string, string> = { rules: "#9aa4af", claude: "#d97757", jev: "#4fb3ff" };
+
+/** Reliability diagram: stated confidence (x) against how often it was right (y), per bin. */
+function drawReliability(canvas: HTMLCanvasElement, results: CalibrationResult[]): void {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const W = canvas.width;
+  const H = canvas.height;
+  const pad = { l: 60, r: 16, t: 16, b: 50 };
+  const x0 = 0.4;
+  const X = (v: number) => pad.l + ((Math.max(x0, v) - x0) / (1 - x0)) * (W - pad.l - pad.r);
+  const Y = (v: number) => H - pad.b - v * (H - pad.t - pad.b);
+  ctx.clearRect(0, 0, W, H);
+  ctx.font = "20px system-ui, sans-serif";
+  ctx.fillStyle = "#8a94a0";
+  ctx.strokeStyle = "#2c3541";
+  ctx.lineWidth = 1;
+  for (let v = 0; v <= 1.001; v += 0.2) {
+    ctx.beginPath();
+    ctx.moveTo(pad.l, Y(v));
+    ctx.lineTo(W - pad.r, Y(v));
+    ctx.stroke();
+    ctx.fillText(`${Math.round(v * 100)}%`, 4, Y(v) + 6);
+  }
+  for (let v = 0.4; v <= 1.001; v += 0.1) ctx.fillText(`${Math.round(v * 100)}`, X(v) - 12, H - pad.b + 26);
+  ctx.fillText("stated confidence (%) → ; up: how often right", pad.l, H - 4);
+  // Perfect calibration.
+  ctx.setLineDash([8, 6]);
+  ctx.strokeStyle = "#5b6673";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(X(x0), Y(x0));
+  ctx.lineTo(X(1), Y(1));
+  ctx.stroke();
+  ctx.setLineDash([]);
+  for (const r of results) {
+    const color = CALIB_COLORS[r.engine] ?? "#ccc";
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    r.bins.forEach((b, i) => (i ? ctx.lineTo(X(b.confidence), Y(b.accuracy)) : ctx.moveTo(X(b.confidence), Y(b.accuracy))));
+    ctx.stroke();
+    for (const b of r.bins) {
+      ctx.beginPath();
+      ctx.arc(X(b.confidence), Y(b.accuracy), 5 + Math.sqrt(b.n) * 3, 0, Math.PI * 2);
+      ctx.globalAlpha = 0.85;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
 const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
 
 export class App {
@@ -111,6 +165,9 @@ export class App {
   /** Last "Why?" answer: a snapshot at the tick it was asked. */
   private why: (Explanation & { note?: string; costUsd?: number; pending?: boolean }) | null = null;
   private showFacts = false;
+  /** Calibration runs on the labelled cases, per engine; bumped version re-renders the tab. */
+  private calib: Record<string, CalibrationResult & { running?: number }> = {};
+  private calibVersion = 0;
   private toastTimer = 0;
   private readonly seed: number;
 
@@ -1667,7 +1724,7 @@ export class App {
       renderIf(body, key, () => [filters, ...(events.length ? events.map((e) => this.renderEvent(e)) : [h("div.small.muted", "Nothing of this kind yet.")])]);
       if (atBottom) body.scrollTop = body.scrollHeight;
     } else if (this.tab === "decisions") {
-      const key = `dec:${this.host.decisions.length}:${this.sim.decisionLog.length}:${JSON.stringify(this.host.stats)}`;
+      const key = `dec:${this.host.decisions.length}:${this.sim.decisionLog.length}:${JSON.stringify(this.host.stats)}:${this.calibVersion}:${this.host.health?.claude}:${this.host.health?.jev}`;
       renderIf(body, key, () => this.renderDecisions());
     } else if (this.tab === "productivity") {
       // Re-render about once a sim second; the numbers move slowly.
@@ -1759,7 +1816,92 @@ export class App {
       h("tr", h("th", "time"), h("th", "machine"), h("th", "situation"), h("th", "decision"), h("th", "engine"), h("th", "rules (shadow)"), h("th", "latency"), h("th", "rationale")),
       ...rows,
     );
-    return [summary, h("div", { style: { height: "10px" } }), log];
+    return [summary, h("div", { style: { height: "10px" } }), this.renderCalibration(), h("div", { style: { height: "10px" } }), log];
+  }
+
+  /** Score an engine on the labelled cases. Rules run instantly; remote engines cost a call per case. */
+  private async runCalibration(engine: "rules" | "claude" | "jev"): Promise<void> {
+    const threshold = this.sim.operatorThreshold;
+    if (engine === "rules") {
+      const pts = CASES.map((c) => {
+        const d = decideByRules(caseRequest(c));
+        return scoreAnswer(c, d.choice, d.confidence);
+      });
+      this.calib.rules = summarize("rules", pts, threshold);
+      this.calibVersion++;
+      return;
+    }
+    if (this.calib[engine]?.running !== undefined) return;
+    const pts: CalibrationPoint[] = [];
+    let cost = 0;
+    this.calib[engine] = { ...summarize(engine, [], threshold), running: 0 };
+    this.calibVersion++;
+    this.refreshTab();
+    // A few at a time: fast enough, and gentle on the server's rate limit.
+    const queue = [...CASES];
+    const worker = async () => {
+      for (let c = queue.shift(); c; c = queue.shift()) {
+        try {
+          const r = await this.host.askRemote(engine, caseRequest(c));
+          cost += r.costUsd;
+          pts.push(scoreAnswer(c, r.decision.choice, r.decision.confidence));
+        } catch (e) {
+          pts.push(scoreAnswer(c, "error", 0, e instanceof Error ? e.message : String(e)));
+        }
+        this.calib[engine] = { ...summarize(engine, pts, threshold, cost), running: pts.length };
+        this.calibVersion++;
+        this.refreshTab();
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    this.calib[engine] = summarize(engine, pts, threshold, cost);
+    this.calibVersion++;
+    this.refreshTab();
+    const errors = pts.filter((p) => p.error);
+    if (errors.length) this.toast(`${engine}: ${errors.length} of ${pts.length} cases failed (${errors[0]!.error}).`);
+  }
+
+  private renderCalibration(): HTMLElement {
+    if (!this.calib.rules) void this.runCalibration("rules");
+    const engines = Object.values(this.calib);
+    const pct = (x: number | null) => (x === null ? "–" : `${Math.round(x * 100)}%`);
+    const rows = engines.map((r) =>
+      h(
+        "tr",
+        h("td", h("span.dot", { style: { background: CALIB_COLORS[r.engine] ?? "#ccc" } }), " ", h("b", r.engine), r.running !== undefined ? h("span.muted", ` ${r.running}/${CASES.length}…`) : null),
+        h("td", pct(r.accuracy)),
+        h(`td${r.unsafe ? ".disagree" : ""}`, String(r.unsafe)),
+        h("td", `${pct(r.meanConfRight)} / ${pct(r.meanConfWrong)}`),
+        h("td", r.ece.toFixed(2)),
+        h("td", r.brier.toFixed(3)),
+        h("td", String(r.escalated)),
+        h("td", r.costUsd ? `$${r.costUsd.toFixed(4)}` : "–"),
+      ),
+    );
+    const health = this.host.health;
+    const buttons = (["claude", "jev"] as const)
+      .filter((e) => health?.[e])
+      .map((e) => h("button.btn.small", { disabled: this.calib[e]?.running !== undefined, on: { click: () => void this.runCalibration(e) } }, `Score ${e === "claude" ? "Claude" : "Jev"} (${CASES.length} calls)`));
+    const canvas = h("canvas.calib-chart", { width: 520, height: 420 }) as HTMLCanvasElement;
+    requestAnimationFrame(() => drawReliability(canvas, engines));
+    return h(
+      "div.calib",
+      h(
+        "div.calib-text",
+        h("h4", "Can the confidence be trusted?"),
+        h(
+          "p.small.muted",
+          `Every engine answers ${CASES.length} hand-labelled situations (eval/cases.ts). Hand-overs assume a stated 70% is right about 70% of the time; dots on the diagonal mean it is. Below the line: over-confident (risky). Above: under-confident (needless hand-overs). Unsafe answers count separately: they are failures whatever the confidence. The rule engine was written alongside these cases, so it is the baseline here, not a fair contestant.`,
+        ),
+        h(
+          "table.grid",
+          h("tr", h("th", "engine"), h("th", "acceptable"), h("th", "unsafe"), h("th", "conf. right / wrong"), h("th", { title: "Expected calibration error: 0 is perfect" }, "ECE"), h("th", { title: "Brier score: lower is better" }, "Brier"), h("th", "to operator"), h("th", "cost")),
+          ...rows,
+        ),
+        buttons.length ? h("div.actions", ...buttons) : h("p.small.muted", "Claude and Jev can be scored here when the server has their API keys."),
+      ),
+      canvas,
+    );
   }
 
   private renderAbout(): HTMLElement {

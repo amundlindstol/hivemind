@@ -1420,3 +1420,31 @@ table.grid td.wrap {
   font-size: 12px;
   color: #c4cad3;
 }
+
+/* ---------------------------------------------------------- calibration */
+.calib {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.calib-text {
+  flex: 1 1 420px;
+  min-width: 0;
+}
+.calib-text h4 {
+  margin: 0 0 4px;
+}
+.calib-chart {
+  width: 260px;
+  height: 210px;
+  background: #161b22;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.calib .dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
