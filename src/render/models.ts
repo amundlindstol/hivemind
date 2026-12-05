@@ -262,6 +262,13 @@ function buildDrone(): MachineModel {
   const cam = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 6), MATS.black);
   cam.position.set(0.08, -0.05, 0);
   g.add(cam);
+  // Drawn about twice true scale so it reads from the default camera.
+  g.scale.setScalar(2.2);
+  // At altitude the sun throws its shadow cells away, where it reads as a second drone;
+  // the scene draws a soft spot straight below instead.
+  g.traverse((o) => {
+    o.castShadow = false;
+  });
   const ring = statusRing(0.4);
   ring.visible = false;
   root.add(ring);
@@ -271,7 +278,7 @@ function buildDrone(): MachineModel {
     wheels: [],
     pose(_art, _load, _cap, time) {
       for (const r of rotors) r.rotation.z = time * 40;
-      g.position.y = Math.sin(time * 2) * 0.03;
+      g.position.y = Math.sin(time * 2) * 0.05;
     },
   };
 }

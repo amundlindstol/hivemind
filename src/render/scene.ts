@@ -75,6 +75,8 @@ interface MachineView {
   sensor: THREE.Mesh;
   prev: { x: number; y: number; h: number; alt: number };
   wheelSpin: number;
+  /** A soft spot on the ground under a flying machine, so its position reads from above. */
+  groundShadow?: THREE.Mesh;
 }
 
 export interface PickResult {
@@ -197,6 +199,7 @@ export class SceneView {
     this.sim = sim;
     for (const v of this.machineViews.values()) {
       this.scene.remove(v.model.root, v.path, v.sensor);
+      if (v.groundShadow) this.scene.remove(v.groundShadow);
       v.label.element.remove();
     }
     this.machineViews.clear();
@@ -332,6 +335,13 @@ export class SceneView {
     const label = new CSS2DObject(labelEl);
     label.position.set(0, m.kind === "drone" ? 0.4 : 1.15, 0);
     model.root.add(label);
+    let groundShadow: THREE.Mesh | undefined;
+    if (m.spec.flies) {
+      groundShadow = new THREE.Mesh(new THREE.CircleGeometry(0.55, 24), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false }));
+      groundShadow.rotation.x = -Math.PI / 2;
+      groundShadow.renderOrder = 2;
+      this.scene.add(groundShadow);
+    }
     labelEl.addEventListener("pointerdown", (e) => {
       e.stopPropagation();
       this.selected = m.id;
@@ -366,6 +376,7 @@ export class SceneView {
       sensor,
       prev: { x: m.pos.x, y: m.pos.y, h: m.heading, alt: m.altitude },
       wheelSpin: 0,
+      groundShadow,
     });
   }
 
@@ -426,7 +437,7 @@ export class SceneView {
       const v = this.machineViews.get(this.selected);
       if (v) {
         const p = v.model.root.position;
-        const delta = new THREE.Vector3(p.x, 0, p.z).sub(this.controls.target).multiplyScalar(1 - Math.exp(-dtSeconds * 5));
+        const delta = new THREE.Vector3(p.x, p.y, p.z).sub(this.controls.target).multiplyScalar(1 - Math.exp(-dtSeconds * 5));
         this.controls.target.add(delta);
         this.camera.position.add(delta);
       }
@@ -644,6 +655,7 @@ export class SceneView {
       for (const [id, v] of this.machineViews) {
         if (sim.machine(id)) continue;
         this.scene.remove(v.model.root, v.path, v.sensor);
+      if (v.groundShadow) this.scene.remove(v.groundShadow);
         v.label.element.remove();
         this.machineViews.delete(id);
       }
@@ -661,6 +673,12 @@ export class SceneView {
       if (m.spec.flies) {
         const alt = v.prev.alt + (m.altitude - v.prev.alt) * alpha;
         root.position.set(x, Math.max(ground, 0) + 0.15 + alt * 0.9, y);
+        if (v.groundShadow) {
+          v.groundShadow.position.set(x, Math.max(ground, this.topAt({ x: Math.floor(x), y: Math.floor(y) })) + 0.06, y);
+          // Fainter and wider the higher it flies.
+          v.groundShadow.scale.setScalar(0.8 + alt * 0.08);
+          (v.groundShadow.material as THREE.MeshBasicMaterial).opacity = 0.42 - Math.min(alt, 6) * 0.035;
+        }
       } else {
         root.position.set(x, ground, y);
         // Pitch on the ramp: sample slope along heading.
@@ -908,7 +926,7 @@ export class SceneView {
     const v = this.machineViews.get(machineId);
     if (!v) return;
     const p = v.model.root.position;
-    const delta = new THREE.Vector3(p.x, 0, p.z).sub(this.controls.target);
+    const delta = new THREE.Vector3(p.x, p.y, p.z).sub(this.controls.target);
     this.controls.target.add(delta);
     this.camera.position.add(delta);
   }

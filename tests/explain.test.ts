@@ -59,7 +59,7 @@ describe("Why? explanations", () => {
     const sim = new Simulation({ seed: 4 });
     startMission(sim, PROMPT);
     for (let i = 0; i < 4000 && sim.decisionLog.length === 0; i++) {
-      if (i === 200) sim.enqueue({ type: "spawnPerson", cell: { x: 12, y: 20 } });
+      if (i === 200) sim.enqueue({ type: "spawnPerson", cell: { x: 9, y: 15 } });
       runHeadless(sim, 1);
     }
     expect(sim.decisionLog.length).toBeGreaterThan(0);
