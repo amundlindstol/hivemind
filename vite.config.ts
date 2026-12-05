@@ -12,6 +12,13 @@ export default defineConfig({
   build: {
     target: "es2022",
     chunkSizeWarningLimit: 1200,
+    rolldownOptions: {
+      output: {
+        // Three.js changes far less often than the app: its own chunk stays cached across
+        // deploys and downloads in parallel with the app code.
+        advancedChunks: { groups: [{ name: "three", test: /node_modules[\\/]three/ }] },
+      },
+    },
   },
   test: {
     include: ["tests/**/*.test.ts"],

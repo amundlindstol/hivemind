@@ -5,9 +5,10 @@
  *   POST /api/decide  -> one typed decision from Claude or Jev
  * In production it also serves the built front-end from ./dist.
  */
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
+import { gzipSync } from "node:zlib";
 import { PlanRequestSchema } from "../src/ai/brief";
 import { UpstreamError, decideWithClaude, explainWithClaude, planWithClaude } from "./anthropic";
 import { config } from "./config";
@@ -108,6 +109,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
   send(res, 404, { error: "Not found" });
 }
 
+const COMPRESSIBLE = /\.(js|css|html|svg|json|txt)$/;
+const gzipCache = new Map<string, Buffer>();
+
 function serveStatic(req: IncomingMessage, res: ServerResponse, rawPath: string): void {
   const path = decodeURIComponent(rawPath); // throws URIError on malformed escapes -> 400
   if (!existsSync(DIST)) {
@@ -124,7 +128,18 @@ function serveStatic(req: IncomingMessage, res: ServerResponse, rawPath: string)
   if (!existsSync(file) || statSync(file).isDirectory()) file = join(DIST, "index.html");
   const type = MIME[extname(file)] ?? "application/octet-stream";
   const immutable = file.includes(`${DIST}/assets/`);
-  res.writeHead(200, { "content-type": type, "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-cache" });
+  const headers: Record<string, string> = { "content-type": type, "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-cache", vary: "accept-encoding" };
+  const accepts = /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
+  if (accepts && COMPRESSIBLE.test(file)) {
+    // Text assets: gzip once, keep in memory (keyed by path and mtime, so a rebuild is picked up).
+    const key = `${file}:${statSync(file).mtimeMs}`;
+    let gz = gzipCache.get(key);
+    if (!gz) gzipCache.set(key, (gz = gzipSync(readFileSync(file), { level: 9 })));
+    res.writeHead(200, { ...headers, "content-encoding": "gzip", "content-length": String(gz.length) });
+    res.end(gz);
+    return;
+  }
+  res.writeHead(200, headers);
   createReadStream(file).pipe(res);
 }
 
