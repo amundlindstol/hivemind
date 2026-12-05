@@ -69,12 +69,9 @@ describe("simulation", () => {
     startMission(sim, "Haul 240 t of gravel from pile A to the crusher with 4 trucks, then park.");
     runHeadless(sim, 230);
     sim.enqueue({ type: "breakMachine", machineId: "X1" });
-    for (const [x, y] of [
-      [30, 8],
-      [30, 9],
-      [9, 14],
-    ] as const)
-      sim.enqueue({ type: "placeDebris", cell: { x, y } });
+    // A rock on the ramp: the first ramp cell no machine stands on (debris can't drop on one).
+    const ramp = [14, 15, 13, 16, 12, 17].map((y) => ({ x: 9, y })).find((c) => !sim.machines.some((m) => m.cell.x === c.x && m.cell.y === c.y))!;
+    for (const cell of [{ x: 30, y: 8 }, { x: 30, y: 9 }, ramp]) sim.enqueue({ type: "placeDebris", cell });
     runHeadless(sim, 1500, { operatorDelayTicks: 100 });
     expect(sim.metrics.tonnesDelivered).toBe(0);
     sim.enqueue({ type: "repairMachine", machineId: "X1" });

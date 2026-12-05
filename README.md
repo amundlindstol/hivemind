@@ -30,7 +30,7 @@ model, and every layer is deliberately boring where it should be.
 | --- | --- | --- |
 | **System 2: mission planner** | Natural language → typed `MissionPlan` (haul / clear / survey / park tasks with dependencies, no-go zones). Claude via structured outputs, or an offline parser. | LLM, slow, rare |
 | **Validator** | Strict zod schema, then semantic checks against the live site: routes exist on the fleet's map, materials match dumps, piles aren't over-committed, no cycles, no-go zones respected. Errors are fed back to the LLM for repair (max 3 attempts). | No |
-| **Fleet controller** | Contract-net auction for trips, loader/excavator assignment, A* on the *shared known map*, cell reservations, one-lane corridor locks with fairness, deadlock breaking (yield, pull aside, back out of the ramp). | No |
+| **Fleet controller** | Contract-net auction for trips, loader/excavator assignment, A* on the *shared known map*, cell reservations, one-lane corridor locks with fairness, keep-right lanes, who-goes-first at departure, deadlock breaking (yield, pull aside, back out of the ramp). | No |
 | **Perception** | Each machine has range, field of view, occlusion, noise, misclassification and ghost detections. Detections are fused into shared tracks; debris enters the map only when seen. The drone patrols to keep the map fresh. | No (simulated sensors) |
 | **Safety layer** | Deterministic stop/slow zones around *perceived* people with hysteresis. Always overrides job logic. A ground-truth incident counter checks it (fuzzed: 0 incidents). | No |
 | **System 1: typed decisions** | Small closed questions ("person 12 m ahead and I've been stopped 8 s: wait, reroute or call the operator?") answered with an enum choice and a confidence, by rules, Claude or Jev. Below 0.55 confidence → remote operator. | Fast model or rules |
@@ -230,6 +230,13 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
   it missed or can't see behind terrain. The cells it saw are tinted on the map.
   Machines never read ground truth; the grading is only for you.
 - **Layers:** sensors, fleet beliefs, map freshness, cell reservations.
+- **Traffic flows instead of jostling.** On two-lane roads machines keep right, so
+  oncoming trucks pass side by side at speed; a route also avoids cells another
+  machine is about to drive the other way, so they take different lines round a
+  rockfall too. At the start, trucks let the loader and the excavator go first:
+  a truck waits at the depot ("Letting X1 up the one-lane ramp first") rather than
+  race up the ramp and block the machines it needs. A machine claims a ramp before
+  it rolls into its mouth, and steps aside if it stands where one is coming out.
 - **Decisions tab:** every decision with engine, latency, cost, and the rule engine's
   shadow answer for comparison. Below it, **calibration**: each engine answers the 21
   hand-labelled cases and a reliability diagram shows whether its stated confidence
@@ -292,6 +299,7 @@ tests/           vitest: determinism, safety, recovery, planning, validation, se
 npm test                     # unit + scenario tests
 npm run fuzz -- 60           # 60 seeds of random people, debris, breakdowns, dust, rain, night, electric trucks, radio loss, sensor faults, blasts, faults, takeovers and mission changes
 FUZZ_SITE=mine npm run fuzz -- 60   # the same on the open-cut mine
+npm run traffic              # smoothness: head-on meetings, time stood waiting, when loaders and the excavator start
 npm run showcase:headless    # the showcase script without a browser
 npm run eval                 # compare decision engines on labelled cases
 npm run build && npm run smoke   # a real browser runs a mission on the built app

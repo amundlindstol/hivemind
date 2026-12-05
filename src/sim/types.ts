@@ -68,6 +68,10 @@ export type Job =
       spot: Cell;
       /** Tick the truck reached its loading spot (loaders serve first come, first served). */
       arrivedTick?: number;
+      /** Set once the truck has set off: it waits at the start for machines it needs to go first. */
+      departed?: boolean;
+      /** Tick it started waiting for them (it never waits more than a minute). */
+      heldSince?: number;
     }
   | { type: "dispose"; dumpId: string; phase: "to_dump" | "dumping"; timer: number }
   | { type: "serve"; pileId: string; phase: "to_spot" | "working"; timer: number; spot: Cell }

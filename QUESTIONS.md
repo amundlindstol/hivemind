@@ -391,3 +391,22 @@ until released; there is no timer. Zone ids count the zones drawn so far
 - **Questions:** should the slow zone's speed be adjustable (a slider on the zone)?
   Polygons instead of rectangles? Should a held machine be released automatically
   when the mission ends?
+
+## 31. Smoother traffic
+
+Measured with `npm run traffic` (six preset missions, both sites): head-on
+meetings 29 → 1, machine-seconds stood waiting on the way 742 → 247, total mission
+time 1785 → 1666 s.
+
+- **Default:** keep right (as in Norway). On a road exactly two cells wide, a step
+  along the left-hand lane costs 0.6 extra; a step against another machine's next
+  16 planned steps costs 2.5. Wider roads and open ground only get the second.
+- **Default:** a truck going to a pile waits at its start while it would reach the
+  pile more than 3 s before that pile's loader, or would reach a one-lane ramp
+  before a loader or an excavator (going to clear) that needs it. Never more than a
+  minute, and never while standing in or at the mouth of a ramp. Once it sets off it
+  doesn't stop to let anyone pass.
+- **Default:** a machine claims a one-lane ramp before stepping into its mouth and
+  keeps the claim while it stands there.
+- **Question:** the excavator is slow, so trucks behind it on the ramp to the north
+  road crawl. Would a passing place halfway up the ramp be a fair site change?

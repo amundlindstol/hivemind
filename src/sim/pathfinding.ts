@@ -6,6 +6,8 @@ export interface PathOptions {
   isBlocked?: (x: number, y: number) => boolean;
   /** Extra additive cost for entering a cell (soft avoidance). */
   extraCost?: (x: number, y: number) => number;
+  /** Extra cost for the step from one cell to the next (direction-aware: lanes). */
+  stepCost?: (fx: number, fy: number, tx: number, ty: number) => number;
   /** Allow the goal cell even if blocked (e.g. path *to* an obstacle's edge). */
   allowBlockedGoal?: boolean;
   maxExpansions?: number;
@@ -71,7 +73,7 @@ const octile = (ax: number, ay: number, bx: number, by: number): number => {
 };
 
 export function findPath(grid: Grid, start: Cell, goal: Cell, opts: PathOptions = {}): PathResult | null {
-  const { isBlocked, extraCost, allowBlockedGoal = false, maxExpansions = 20000 } = opts;
+  const { isBlocked, extraCost, stepCost, allowBlockedGoal = false, maxExpansions = 20000 } = opts;
   const blocked = (x: number, y: number, isGoal: boolean): boolean => {
     if (!grid.inBounds(x, y)) return true;
     if (isGoal && allowBlockedGoal) return false;
@@ -110,7 +112,7 @@ export function findPath(grid: Grid, start: Cell, goal: Cell, opts: PathOptions 
       // No diagonal corner cutting.
       if (dx !== 0 && dy !== 0 && (blocked(cx + dx, cy, false) || blocked(cx, cy + dy, false))) continue;
       const terrain = isGoal && allowBlockedGoal && !grid.passable(nx, ny) ? 1 : TERRAIN_COST[grid.get(nx, ny)];
-      const step = len * terrain + (extraCost?.(nx, ny) ?? 0);
+      const step = len * terrain + (extraCost?.(nx, ny) ?? 0) + (stepCost?.(cx, cy, nx, ny) ?? 0);
       const ng = gCur + step;
       if (ng < (g.get(nk) ?? Infinity)) {
         g.set(nk, ng);

@@ -12,8 +12,25 @@ export interface CorridorState {
   /** +1 = entering at low index heading to high, -1 = opposite, 0 = free. */
   direction: number;
   occupants: Set<string>;
+  /** Cells just outside each end: a machine there that has claimed the corridor keeps it. */
+  mouths: Set<number>;
   /** Per end: when a machine started waiting there, and when it last asked. */
   waiting: Map<number, { since: number; lastAsk: number }>;
+}
+
+/** Cells next to a corridor's two ends that aren't part of it. */
+function mouthsOf(cells: readonly Cell[]): Set<number> {
+  const inside = new Set(cells.map((c) => cellKey(c.x, c.y)));
+  const out = new Set<number>();
+  for (const end of [cells[0], cells[cells.length - 1]]) {
+    if (!end) continue;
+    for (let dy = -1; dy <= 1; dy++)
+      for (let dx = -1; dx <= 1; dx++) {
+        const k = cellKey(end.x + dx, end.y + dy);
+        if (!inside.has(k)) out.add(k);
+      }
+  }
+  return out;
 }
 
 export class TrafficController {
@@ -27,6 +44,7 @@ export class TrafficController {
       index: new Map(def.cells.map((c, i) => [cellKey(c.x, c.y), i])),
       direction: 0,
       occupants: new Set(),
+      mouths: mouthsOf(def.cells),
       waiting: new Map(),
     }));
   }
@@ -86,7 +104,7 @@ export class TrafficController {
     const target = this.corridorOf(to);
     if (!target) return true;
     const current = this.corridorOf(from);
-    if (current === target) return true; // already inside
+    if (current === target || target.occupants.has(machineId)) return true; // already inside, or claimed from the mouth
 
     // Direction: look ahead along the path for the next corridor cell after `to`.
     const iTo = target.index.get(cellKey(to.x, to.y))!;
@@ -125,7 +143,7 @@ export class TrafficController {
     for (const s of this.corridors) {
       if (!s.occupants.has(machineId)) continue;
       let inside = false;
-      for (const k of held) if (s.index.has(k)) inside = true;
+      for (const k of held) if (s.index.has(k) || s.mouths.has(k)) inside = true;
       if (!inside) {
         s.occupants.delete(machineId);
         if (s.occupants.size === 0) s.direction = 0;

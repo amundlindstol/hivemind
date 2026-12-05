@@ -1138,6 +1138,113 @@ export class Simulation {
     }
   }
 
+  /**
+   * Who goes first. A truck on its way to a pile is no use there before the loader, and on a
+   * one-lane ramp it would hold up the loader, or the excavator going to clear a road, behind
+   * it. So before it sets off it lets them go ahead: it waits while it would reach the pile
+   * before its loader, or a shared one-lane stretch before a machine that has to clear or load.
+   * Returns the reason it waits, or null to go. It waits at most a minute.
+   */
+  private goesFirst(m: Machine, pile: PileState, job: Extract<Job, { type: "haul" }>): string | null {
+    if (job.heldSince !== undefined && this.tick - job.heldSince > 600) return null;
+    if (this.traffic.corridorOf(m.cell) || this.corridorMouths.has(cellKey(m.cell.x, m.cell.y))) return null; // never wait in the way
+    const cellsPerTick = (o: Machine) => Math.max(0.05, o.spec.speed / CELL_METERS) / TICK_HZ;
+    const mine = this.route(m.cell, job.spot);
+    if (!mine) return null;
+    for (const e of this.machines) {
+      if (e === m || e.broken || e.spec.flies || this.offline(e) || !e.job) continue;
+      const j = e.job;
+      let to: Cell | null = null;
+      if (j.type === "serve" && j.phase === "to_spot") to = j.spot;
+      else if (j.type === "clear" && j.phase === "to_spot") to = this.clearTargets.find((t) => t.def.id === j.targetId)?.def.workSpot ?? null;
+      if (!to) continue;
+      const theirs = e.cell.x === to.x && e.cell.y === to.y ? null : this.route(e.cell, to);
+      if (!theirs) continue;
+      const etaMine = (i: number) => i / cellsPerTick(m);
+      const etaTheirs = (i: number) => i / cellsPerTick(e);
+      // The loader of my pile: no point getting there first.
+      if (j.type === "serve" && j.pileId === pile.def.id && etaMine(mine.length) + 30 < etaTheirs(theirs.length)) {
+        return `Letting ${e.id} get to ${pile.def.name} first: no use waiting there before the loader.`;
+      }
+      // A one-lane stretch we both use: whoever gets there first goes first, so I let them.
+      const theirCorridor = new Map<string, number>();
+      theirs.forEach((c, i) => {
+        const cor = this.traffic.corridorOf(c);
+        if (cor && !theirCorridor.has(cor.def.id)) theirCorridor.set(cor.def.id, i);
+      });
+      for (let i = 0; i < mine.length; i++) {
+        const cor = this.traffic.corridorOf(mine[i]!);
+        if (!cor) continue;
+        const at = theirCorridor.get(cor.def.id);
+        if (at !== undefined && etaMine(i) < etaTheirs(at) + 40) {
+          return `Letting ${e.id} up the one-lane ramp first: it has to ${j.type === "clear" ? "clear the way" : "load"} before the trucks can work.`;
+        }
+        break;
+      }
+    }
+    return null;
+  }
+
+  /** Planned route on the fleet's map (no traffic), for timing who goes first. */
+  private route(from: Cell, to: Cell): Cell[] | null {
+    const p = findPath(this.world.known, from, to, {
+      isBlocked: (x, y) => !this.world.believedPassable(x, y) || (this.noGoHas(cellKey(x, y)) && !(x === to.x && y === to.y)),
+      stepCost: this.laneCost,
+    });
+    return p ? p.cells : null;
+  }
+
+  /**
+   * Keep right. On a road two lanes wide, a step along the left-hand lane costs extra, so
+   * machines going opposite ways take different lanes and pass without stopping.
+   * (y grows southward: heading east, the right-hand side is south.)
+   */
+  private readonly laneCost = (fx: number, fy: number, tx: number, ty: number): number => {
+    const dx = tx - fx;
+    const dy = ty - fy;
+    if (dx !== 0 && dy !== 0) return 0; // changing lanes
+    if (!this.isRoad(tx, ty) || !this.isRoad(fx, fy)) return 0;
+    const rx = -dy;
+    const ry = dx;
+    return this.isRoad(tx + rx, ty + ry) && !this.isRoad(tx - rx, ty - ry) ? 0.6 : 0;
+  };
+
+  /**
+   * Lane cost plus: don't plan into the cells another machine is about to drive the other way.
+   * Its next stretch of path, step by step; a step of mine against one of its steps there costs
+   * extra, so where there is room (a wide road, a detour round a rockfall) we take different lines.
+   */
+  private passingCost(m: Machine): (fx: number, fy: number, tx: number, ty: number) => number {
+    const against = new Map<number, Array<[number, number]>>();
+    for (const o of this.machines) {
+      if (o === m || o.spec.flies || o.broken || o.path.length === 0) continue;
+      for (let i = Math.max(1, o.pathIndex); i < Math.min(o.path.length, o.pathIndex + 16); i++) {
+        const a = o.path[i - 1]!;
+        const b = o.path[i]!;
+        for (const c of [a, b]) {
+          const k = cellKey(c.x, c.y);
+          const list = against.get(k);
+          if (list) list.push([b.x - a.x, b.y - a.y]);
+          else against.set(k, [[b.x - a.x, b.y - a.y]]);
+        }
+      }
+    }
+    return (fx, fy, tx, ty) => {
+      let c = this.laneCost(fx, fy, tx, ty);
+      const list = against.get(cellKey(tx, ty));
+      if (list) {
+        const dx = tx - fx;
+        const dy = ty - fy;
+        if (list.some(([ox, oy]) => ox * dx + oy * dy < 0)) c += 2.5;
+      }
+      return c;
+    };
+  }
+
+  private isRoad(x: number, y: number): boolean {
+    return this.world.known.inBounds(x, y) && this.world.known.get(x, y) === Terrain.Road;
+  }
+
   private runHaul(m: Machine, job: Extract<Job, { type: "haul" }>): boolean {
     const pile = this.pile(job.pileId)!;
     const dump = this.dump(job.dumpId)!;
@@ -1154,6 +1261,18 @@ export class Simulation {
             job.spot = better;
             m.thought = `Switching to the other loading position at ${pile.def.name}.`;
           }
+        }
+        if (!job.departed) {
+          const first = this.goesFirst(m, pile, job);
+          if (first) {
+            job.heldSince ??= this.tick;
+            m.speed = 0;
+            m.state = "queued";
+            m.thought = first;
+            return true;
+          }
+          job.departed = true;
+          if (job.heldSince !== undefined) this.log("traffic", `${m.id} sets off for ${pile.def.name}.`, m.id);
         }
         const r = this.drive(m, job.spot);
         if (r === "arrived") {
@@ -1526,12 +1645,13 @@ export class Simulation {
       }
       return c;
     };
-    let res = findPath(this.world.known, m.cell, goal, { isBlocked, extraCost });
+    const stepCost = m.spec.flies ? undefined : this.passingCost(m);
+    let res = findPath(this.world.known, m.cell, goal, { isBlocked, extraCost, stepCost });
     if (!res && m.berth.size > 0) {
       // Temporary berths around people are a preference, not a wall: if they
       // cut every route, drop them and let the safety layer do its job.
       m.berth.clear();
-      res = findPath(this.world.known, m.cell, goal, { isBlocked: this.pathBlocked(m, goal), extraCost });
+      res = findPath(this.world.known, m.cell, goal, { isBlocked: this.pathBlocked(m, goal), extraCost, stepCost });
     }
     if (!res && (this.noGo.size > 0 || this.userNoGo.size > 0)) {
       // Boxed in by a no-go zone (an operator drove it there, or the zone was drawn around it):
@@ -1681,8 +1801,14 @@ export class Simulation {
       // Request the next cell: physical obstacle, reservation and corridor checks.
       const physicallyFree = this.truth.passable(next.x, next.y);
       const free = this.traffic.isFreeFor(m.id, next.x, next.y) && !manned;
+      // Heading into a ramp: claim it before stepping into its mouth, so nobody comes up the other
+      // way while I stand there (and I never wait in the mouth, where whoever comes out needs to be).
+      const after = m.path[m.pathIndex + 2];
+      const intoRamp = !!after && !this.traffic.corridorOf(m.cell) && !this.traffic.corridorOf(next) && this.corridorMouths.has(cellKey(next.x, next.y)) && !!this.traffic.corridorOf(after);
       const corridorOk =
-        physicallyFree && free && this.traffic.corridorAllows(m.id, m.cell, next, m.path, m.pathIndex, this.tick);
+        physicallyFree &&
+        free &&
+        (intoRamp ? this.traffic.corridorAllows(m.id, next, after, m.path, m.pathIndex + 1, this.tick) : this.traffic.corridorAllows(m.id, m.cell, next, m.path, m.pathIndex, this.tick));
       if (!physicallyFree || !free || !corridorOk) {
         m.waitTicks++;
         this.brake(m);
@@ -1690,7 +1816,16 @@ export class Simulation {
         const blocker = manned?.id ?? this.traffic.ownerOf(next.x, next.y);
         if (!corridorOk && physicallyFree && free) {
           m.thought = "Holding at the one-lane ramp for oncoming traffic.";
-          const corridor = this.traffic.corridorOf(next);
+          const corridor = this.traffic.corridorOf(intoRamp ? after! : next);
+          // Standing where one of them comes out? Step aside now rather than meet it head-on.
+          if (corridor && !m.yieldTarget && m.waitTicks % 10 === 1) {
+            const mine = cellKey(m.cell.x, m.cell.y);
+            const out = [...corridor.occupants].map((id) => this.machine(id)!).find((o) => o && o.path.slice(o.pathIndex, o.pathIndex + 6).some((c) => cellKey(c.x, c.y) === mine));
+            if (out && this.pullAside(m, out)) {
+              m.thought = `Stepping aside: ${out.id} is coming down the ramp through here.`;
+              return "waiting";
+            }
+          }
           const stuck =
             corridor &&
             corridor.occupants.size > 0 &&
