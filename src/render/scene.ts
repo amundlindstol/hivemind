@@ -50,6 +50,7 @@ export const STATE_COLORS: Record<MachineState, number> = {
   awaiting_operator: 0xff5fd2,
   broken: 0xff4d4f,
   nolink: 0xff9f43,
+  manual: 0x00d1b2,
 };
 
 const MACHINE_COLORS: Record<string, number> = {
@@ -61,6 +62,7 @@ const MACHINE_COLORS: Record<string, number> = {
   L2: 0xff5fd2,
   X1: 0x7ee0ff,
   D1: 0xffffff,
+  W1: 0x9be7ff,
 };
 
 interface MachineView {
@@ -591,6 +593,16 @@ export class SceneView {
 
   private updateMachines(alpha: number, dt: number): void {
     const sim = this.sim;
+    // Machines can join (the manned water truck) or leave mid-run.
+    if (this.machineViews.size !== sim.machines.length || sim.machines.some((m) => !this.machineViews.has(m.id))) {
+      for (const [id, v] of this.machineViews) {
+        if (sim.machine(id)) continue;
+        this.scene.remove(v.model.root, v.path, v.sensor);
+        v.label.element.remove();
+        this.machineViews.delete(id);
+      }
+      for (const m of sim.machines) if (!this.machineViews.has(m.id)) this.addMachine(m);
+    }
     for (const m of sim.machines) {
       const v = this.machineViews.get(m.id);
       if (!v) continue;

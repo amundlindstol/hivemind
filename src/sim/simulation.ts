@@ -242,6 +242,20 @@ export class Simulation {
       case "setComms":
         this.setComms(c.machineId, c.seconds);
         break;
+      case "setManned":
+        this.setManned(c.on);
+        break;
+      case "takeControl":
+        this.takeControl(c.machineId, c.on);
+        break;
+      case "drive": {
+        const m = this.machine(c.machineId);
+        if (m?.manual?.by === "operator") {
+          m.manual.throttle = Math.max(-1, Math.min(1, c.throttle));
+          m.manual.steer = Math.max(-1, Math.min(1, c.steer));
+        }
+        break;
+      }
       case "repairMachine": {
         const m = this.machine(c.machineId);
         if (m?.broken) {
@@ -433,7 +447,7 @@ export class Simulation {
       } else if (spec.kind === "park") {
         const others = this.tasks.filter((o) => o !== t && !terminal(o.status));
         const allParked = this.machines.every(
-          (m) => m.broken || (m.job?.type === "park" && m.state === "parked") || m.spec.flies && m.state === "parked",
+          (m) => m.broken || m.manual !== null || (m.job?.type === "park" && m.state === "parked") || m.spec.flies && m.state === "parked",
         );
         if (others.length === 0 && allParked) this.finishTask(t, "all machines parked");
       }
@@ -851,6 +865,10 @@ export class Simulation {
     for (const [k, exp] of m.avoid) if (exp <= this.tick) m.avoid.delete(k);
     for (const [k, exp] of m.berth) if (exp <= this.tick) m.berth.delete(k);
 
+    if (m.manual) {
+      this.driveManual(m);
+      return;
+    }
     if (m.commsLost && this.holdForLink(m)) return;
     if (m.broken) {
       m.state = "broken";
@@ -1396,7 +1414,27 @@ export class Simulation {
       m.path = [];
       return "moving";
     }
-    const holdsNext = this.traffic.ownerOf(next.x, next.y) === m.id;
+    let holdsNext = this.traffic.ownerOf(next.x, next.y) === m.id;
+    // A manual vehicle's body can reach into the next cell without holding it: give it room.
+    const manned = this.mannedNear(m, next);
+    if (manned && holdsNext) {
+      if (this.atCellCenter(m)) {
+        this.traffic.release(m.id, next);
+        holdsNext = false;
+      } else if (m.waitTicks > 20 && m.speed < 0.02) {
+        // It isn't going away: back onto my own cell centre, where the usual re-routing takes over.
+        this.traffic.release(m.id, next);
+        m.thought = `Backing off to let ${manned.id} through.`;
+        this.moveToward(m, cellCenter(m.cell));
+        return "moving";
+      } else {
+        this.brake(m);
+        m.state = "queued";
+        m.waitTicks++;
+        m.thought = `Giving ${manned.id} room: it isn't under fleet control.`;
+        return "waiting";
+      }
+    }
     if (!holdsNext) {
       if (!this.atCellCenter(m)) {
         // Finish sliding onto the current cell centre first.
@@ -1405,14 +1443,14 @@ export class Simulation {
       }
       // Request the next cell: physical obstacle, reservation and corridor checks.
       const physicallyFree = this.truth.passable(next.x, next.y);
-      const free = this.traffic.isFreeFor(m.id, next.x, next.y);
+      const free = this.traffic.isFreeFor(m.id, next.x, next.y) && !manned;
       const corridorOk =
         physicallyFree && free && this.traffic.corridorAllows(m.id, m.cell, next, m.path, m.pathIndex, this.tick);
       if (!physicallyFree || !free || !corridorOk) {
         m.waitTicks++;
         this.brake(m);
         m.state = "queued";
-        const blocker = this.traffic.ownerOf(next.x, next.y);
+        const blocker = manned?.id ?? this.traffic.ownerOf(next.x, next.y);
         if (!corridorOk && physicallyFree && free) {
           m.thought = "Holding at the one-lane ramp for oncoming traffic.";
           const corridor = this.traffic.corridorOf(next);
@@ -1676,6 +1714,23 @@ export class Simulation {
       if (d < SAFETY.closeStop * k || (d < SAFETY.stopDistance * k && ang < SAFETY.frontArc * k)) stop = true;
     }
     const wasStopped = m.estopTicks > 0;
+    let manned: Machine | undefined;
+    for (const o of this.machines) {
+      if (!o.manual || o === m) continue;
+      const dx = o.pos.x - m.pos.x;
+      const dy = o.pos.y - m.pos.y;
+      const d = Math.hypot(dx, dy);
+      const ang = Math.abs(wrapAngle(Math.atan2(dy, dx) - m.heading));
+      const k = wasStopped ? 1.2 : 1;
+      // Its position comes over the radio, so no sensing is needed; its intentions are unknown,
+      // so a moving one ahead gets room. A parked one is just a cell to route around.
+      const moving = Math.abs(o.speed) > 0.05;
+      if (d < (moving ? 0.95 : 0.8) * k || (moving && d < 1.9 * k && ang < SAFETY.frontArc * k)) {
+        if (!manned || d < nearest) manned = o;
+        nearest = Math.min(nearest, d);
+        stop = true;
+      }
+    }
     // The proximity ring sees all round, blind spots included; it can't tell what it is, so anything close counts.
     const close = m.proximity < SAFETY.closeStop * (wasStopped ? 1.3 : 1);
     if (close && !stop) {
@@ -1686,9 +1741,11 @@ export class Simulation {
       if (!wasStopped) {
         m.stats.estops++;
         this.metrics.estops++;
-        const what = close && !nearestTrack ? "proximity sensor return" : "person detected";
+        const what = manned ? `${manned.id} (${manned.manual!.by === "driver" ? "manned" : "remote-driven"})` : close && !nearestTrack ? "proximity sensor return" : "person detected";
         this.log("safety", `${m.id} EMERGENCY STOP: ${what} ${(nearest * CELL_METERS).toFixed(0)} m away.`, m.id);
-        m.thought = close && !nearestTrack ? `Something ${(nearest * CELL_METERS).toFixed(0)} m away on the proximity sensor: stopped.` : `Person ${(nearest * CELL_METERS).toFixed(0)} m away: stopped.`;
+        m.thought = manned
+          ? `${manned.id} is ${manned.manual!.by === "driver" ? "driven by a person" : "driven by the operator"}, ${(nearest * CELL_METERS).toFixed(0)} m away: stopped until it's clear.`
+          : close && !nearestTrack ? `Something ${(nearest * CELL_METERS).toFixed(0)} m away on the proximity sensor: stopped.` : `Person ${(nearest * CELL_METERS).toFixed(0)} m away: stopped.`;
       }
       m.estopTicks++;
       m.clearTicks = 0;
@@ -2147,7 +2204,8 @@ export class Simulation {
 
   private breakMachine(id: string): void {
     const m = this.machine(id);
-    if (!m || m.broken) return;
+    if (!m || m.broken || m.kind === "water") return;
+    if (m.manual) this.takeControl(m.id, false);
     if (m.pendingDecision) {
       const d = this.decisions.get(m.pendingDecision);
       if (d) d.status = "resolved";
@@ -2177,7 +2235,7 @@ export class Simulation {
    */
   private pruneReservations(): void {
     for (const m of this.machines) {
-      if (m.spec.flies || m.broken) continue;
+      if (m.spec.flies || m.broken || m.manual) continue;
       const next = m.path[m.pathIndex + 1];
       for (const k of this.traffic.heldBy(m.id)) {
         const x = k % 4096;
@@ -2192,9 +2250,163 @@ export class Simulation {
     }
   }
 
+  // ------------------------------------------------------------- manual control
+
+  /** The manned water truck: on (drives its loop along the main road) or off (leaves). */
+  private setManned(on: boolean): void {
+    const w = this.machine("W1");
+    if (!on) {
+      if (!w) return;
+      this.traffic.releaseAllExcept(w.id, null);
+      this.traffic.updateCorridorOccupancy(w.id);
+      this.machines.splice(this.machines.indexOf(w), 1);
+      this.log("info", "The manned water truck left the haul road.");
+      for (const o of this.machines) o.mapVersion = -1;
+      return;
+    }
+    if (w) return;
+    // Start at the first waypoint nobody is near.
+    const start = WATER_ROUTE.findIndex((p) => this.machines.every((m) => m.spec.flies || Math.hypot(m.pos.x - p.x, m.pos.y - p.y) > 1.6) && this.people.every((q) => Math.hypot(q.pos.x - p.x, q.pos.y - p.y) > 1.6));
+    if (start < 0) {
+      this.log("warning", "No clear spot on the main road for the water truck right now.");
+      return;
+    }
+    const p = WATER_ROUTE[start]!;
+    const next = WATER_ROUTE[(start + 1) % WATER_ROUTE.length]!;
+    const m = createMachine({ id: "W1", name: "Water truck (manned)", kind: "water" }, { x: Math.floor(p.x), y: Math.floor(p.y) });
+    m.heading = Math.atan2(next.y - p.y, next.x - p.x);
+    m.manual = { by: "driver", throttle: 1, steer: 0, wp: (start + 1) % WATER_ROUTE.length, blocked: null, stuckTicks: 0 };
+    m.state = "manual";
+    m.thought = "Wetting the haul road against dust. I drive myself; the fleet only sees my GPS.";
+    this.machines.push(m);
+    this.traffic.tryReserve(m.id, m.cell);
+    this.log("info", "A manned water truck (W1) joined the main road. The fleet can't plan for it; it only knows where it is.", m.id);
+  }
+
+  /** The remote operator takes a machine over (its job goes back to the auction), or hands it back. */
+  private takeControl(id: string, on: boolean): void {
+    const m = this.machine(id);
+    if (!m || m.spec.flies || m.kind === "water") return;
+    if (on) {
+      if (m.broken || m.manual) return;
+      if (m.pendingDecision) {
+        const d = this.decisions.get(m.pendingDecision);
+        if (d) d.status = "resolved";
+        m.pendingDecision = null;
+      }
+      this.abortJob(m, "remote operator took control");
+      m.commsLost = null;
+      m.hold = null;
+      m.yieldTarget = null;
+      m.estopTicks = 0;
+      m.manual = { by: "operator", throttle: 0, steer: 0, wp: 0, blocked: null, stuckTicks: 0 };
+      m.state = "manual";
+      m.thought = "Remote operator driving. The fleet treats me as a vehicle it can't predict.";
+      this.log("operator", `The remote operator took manual control of ${m.name}. Its work goes back to the auction.`, m.id);
+    } else {
+      if (!m.manual) return;
+      m.manual = null;
+      m.speed = 0;
+      m.state = "idle";
+      m.idleTicks = 0;
+      m.path = [];
+      m.cell = { x: Math.floor(m.pos.x), y: Math.floor(m.pos.y) };
+      this.traffic.releaseAllExcept(m.id, m.cell);
+      this.traffic.tryReserve(m.id, m.cell);
+      this.traffic.updateCorridorOccupancy(m.id);
+      m.thought = "Back under autonomous control.";
+      this.log("operator", `${m.name} handed back to the fleet at (${m.cell.x},${m.cell.y}).`, m.id);
+    }
+    for (const o of this.machines) o.mapVersion = -1;
+  }
+
+  /**
+   * Continuous driving outside the cell grid. A person (or the operator) steers; the vehicle's
+   * own assist refuses to drive into a machine or a person ahead, as on real remote-driving kits.
+   * It holds the cell it is in and the one it is heading into, so the fleet routes around it.
+   */
+  private driveManual(m: Machine): void {
+    const c = m.manual!;
+    m.state = "manual";
+    let throttle = c.throttle;
+    if (c.by === "driver") {
+      const wp = WATER_ROUTE[c.wp]!;
+      const dx = wp.x - m.pos.x;
+      const dy = wp.y - m.pos.y;
+      if (Math.hypot(dx, dy) < 0.35) c.wp = (c.wp + 1) % WATER_ROUTE.length;
+      const want = Math.atan2(dy, dx);
+      const diff = wrapAngle(want - m.heading);
+      m.heading = wrapAngle(m.heading + Math.max(-1.6 * DT, Math.min(1.6 * DT, diff)));
+      throttle = Math.abs(diff) > 1 ? 0.3 : 1;
+      // A person stuck nose to nose with a machine that isn't moving backs up a little.
+      if (c.blocked && c.blocked !== "a person ahead") c.stuckTicks++;
+      else c.stuckTicks = 0;
+      if (c.stuckTicks > 40 && c.stuckTicks < 60) throttle = -0.6;
+      else if (c.stuckTicks >= 60) c.stuckTicks = 0;
+    } else {
+      const dir = m.speed < -0.01 ? -1 : 1;
+      m.heading = wrapAngle(m.heading + c.steer * 1.3 * DT * dir);
+    }
+    const top = m.spec.speed / CELL_METERS;
+    let target = throttle >= 0 ? throttle * top : throttle * top * 0.4;
+    // Look where it is going: other ground machines and people.
+    const fwd = target >= 0 ? m.heading : wrapAngle(m.heading + Math.PI);
+    c.blocked = null;
+    if (Math.abs(target) > 0.001) {
+      for (const o of this.machines) {
+        if (o === m || o.spec.flies) continue;
+        const dx = o.pos.x - m.pos.x;
+        const dy = o.pos.y - m.pos.y;
+        const d = Math.hypot(dx, dy);
+        const ang = Math.abs(wrapAngle(Math.atan2(dy, dx) - fwd));
+        if ((d < 1.7 && ang < 0.8) || (d < 1.0 && ang < Math.PI / 2)) c.blocked = `${o.id} ahead`;
+      }
+      for (const p of this.people) {
+        const dx = p.pos.x - m.pos.x;
+        const dy = p.pos.y - m.pos.y;
+        const d = Math.hypot(dx, dy);
+        const ang = Math.abs(wrapAngle(Math.atan2(dy, dx) - fwd));
+        if ((d < 2 && ang < 0.9) || d < 0.9) c.blocked = "a person ahead";
+      }
+      const ax = m.pos.x + Math.cos(fwd) * 0.6;
+      const ay = m.pos.y + Math.sin(fwd) * 0.6;
+      if (!this.truth.passable(Math.floor(ax), Math.floor(ay))) c.blocked = "rock or a wall ahead";
+      if (c.blocked) target = 0;
+    }
+    const accel = (target === 0 ? 1.2 : 0.4) * DT;
+    m.speed = m.speed < target ? Math.min(target, m.speed + accel) : Math.max(target, m.speed - accel);
+    m.pos.x += Math.cos(m.heading) * m.speed * DT;
+    m.pos.y += Math.sin(m.heading) * m.speed * DT;
+    m.stats.distance += Math.abs(m.speed) * DT * CELL_METERS;
+    if (c.by === "operator") m.thought = c.blocked ? `Remote operator driving. Assist holding: ${c.blocked}.` : "Remote operator driving. The fleet treats me as a vehicle it can't predict.";
+    else m.thought = c.blocked ? `Waiting: ${c.blocked}. (Driven by a person; the fleet only sees my GPS.)` : "Wetting the haul road. Driven by a person; the fleet only sees my GPS.";
+    // Reservations: where it is, and the cell it's heading into.
+    m.cell = { x: Math.floor(m.pos.x), y: Math.floor(m.pos.y) };
+    this.traffic.releaseAllExcept(m.id, null);
+    this.traffic.tryReserve(m.id, m.cell);
+    // Its body isn't centred in a cell: hold every cell it overlaps, or a truck may stop at the next centre beside it.
+    const half = 0.45;
+    for (const x of new Set([Math.floor(m.pos.x - half), Math.floor(m.pos.x + half)]))
+      for (const y of new Set([Math.floor(m.pos.y - half), Math.floor(m.pos.y + half)])) this.traffic.tryReserve(m.id, { x, y });
+    if (Math.abs(m.speed) > 0.05) {
+      const dir = m.speed < 0 ? Math.PI : 0;
+      this.traffic.tryReserve(m.id, { x: Math.floor(m.pos.x + Math.cos(m.heading + dir) * 0.9), y: Math.floor(m.pos.y + Math.sin(m.heading + dir) * 0.9) });
+    }
+    this.traffic.updateCorridorOccupancy(m.id);
+  }
+
+  /** A manual vehicle whose body is close to the centre of `c` (another machine than `m`). */
+  private mannedNear(m: Machine, c: Cell): Machine | undefined {
+    for (const o of this.machines) {
+      if (!o.manual || o === m) continue;
+      if (Math.hypot(o.pos.x - (c.x + 0.5), o.pos.y - (c.y + 0.5)) < 1.15) return o;
+    }
+    return undefined;
+  }
+
   /** Out of the controller's reach: broken, or no radio link. Others plan around it; it takes no work. */
   offline(m: Machine): boolean {
-    return m.broken || m.commsLost !== null;
+    return m.broken || m.commsLost !== null || m.manual !== null;
   }
 
   /**
@@ -2204,7 +2416,7 @@ export class Simulation {
    */
   private setComms(id: string, seconds: number): void {
     const m = this.machine(id);
-    if (!m || m.broken) return;
+    if (!m || m.broken || m.manual) return;
     if (seconds <= 0) {
       if (m.commsLost) m.commsLost.until = this.tick;
       return;
@@ -2317,19 +2529,32 @@ export class Simulation {
   private updatePerception(): void {
     this.machines.forEach((m, i) => {
       // A machine without a radio link still sees, but nothing it sees reaches the shared map.
-      if (m.broken || m.commsLost) return;
+      if (m.broken || m.commsLost || m.kind === "water") return;
       if ((this.tick + i) % 2 !== 0) return;
       this.world.scan(m, this.truth, this.people, this.tick, this.rng, this.sensorFactor(m), this.dust);
     });
     this.world.expire(this.tick);
     for (const m of this.machines) {
-      m.proximity = m.broken || m.spec.flies ? Infinity : this.world.proximity(m, this.people, this.rng);
+      m.proximity = m.broken || m.spec.flies || m.kind === "water" ? Infinity : this.world.proximity(m, this.people, this.rng);
     }
     for (const m of this.machines) this.checkUnknownObjects(m);
   }
 
   /** Ground truth check: did a moving machine get too close to a person? */
   private checkIncidents(): void {
+    for (const a of this.machines) {
+      if (a.manual || a.spec.flies || a.speed < 0.05) continue;
+      for (const b of this.machines) {
+        if (!b.manual || b === a) continue;
+        const d = Math.hypot(a.pos.x - b.pos.x, a.pos.y - b.pos.y);
+        if (d > 0.75) continue;
+        const key = `${a.id}:${b.id}`;
+        if ((this.incidentCooldown.get(key) ?? -1) > this.tick) continue;
+        this.incidentCooldown.set(key, this.tick + 100);
+        this.metrics.incidents++;
+        this.log("safety", `SAFETY INCIDENT: ${a.id} came within ${(d * CELL_METERS).toFixed(1)} m of ${b.id} while moving.`, a.id);
+      }
+    }
     for (const p of this.people) {
       for (const m of this.machines) {
         if (m.spec.flies || m.speed < 0.05) continue;
@@ -2346,6 +2571,16 @@ export class Simulation {
 }
 
 // ------------------------------------------------------------------ helpers
+
+/** The water truck's loop: east along the south lane of the main road, back along the north lane. */
+const WATER_ROUTE: Vec2[] = [
+  { x: 12.5, y: 21.5 },
+  { x: 24.5, y: 21.5 },
+  { x: 36.5, y: 21.5 },
+  { x: 36.5, y: 20.5 },
+  { x: 24.5, y: 20.5 },
+  { x: 12.5, y: 20.5 },
+];
 
 export function jobTaskId(job: Job | null): string | null {
   if (!job) return null;

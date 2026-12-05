@@ -96,6 +96,10 @@ confirms the replay reproduced the original state exactly.
   by how much; the eye view fogs out.
 - **📡 Radio loss** on a moving truck: it stops in the cell it holds, its trip goes
   back to the auction, and 30 s later it rejoins.
+- **🚚 Manned truck** (`m`): a person drives a water truck along the main road.
+  Watch a truck at the junction wait for it ("Giving W1 room").
+- **🕹 Take control** of a truck from its card, drive it with the arrows into the
+  ramp queue, and watch the others plan around you. Enter hands it back.
 - **Why?** on any queued truck: "waiting, not stuck: the next cell is reserved by
   T3, which is being loaded". Open the facts to show it's read from state.
 

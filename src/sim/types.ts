@@ -6,7 +6,7 @@ import type { MissionPlan, TaskSpec } from "../ai/schema";
 export const TICK_HZ = 10;
 export const DT = 1 / TICK_HZ;
 
-export type MachineKind = "loader" | "truck" | "excavator" | "drone";
+export type MachineKind = "loader" | "truck" | "excavator" | "drone" | "water";
 
 export type MachineState =
   | "idle"
@@ -22,7 +22,8 @@ export type MachineState =
   | "awaiting_decision"
   | "awaiting_operator"
   | "broken"
-  | "nolink";
+  | "nolink"
+  | "manual";
 
 export interface MachineSpec {
   kind: MachineKind;
@@ -73,6 +74,21 @@ export type Job =
   | { type: "patrol"; waypoints: Vec2[]; index: number }
   | { type: "park"; taskId: string | null; spot: Cell };
 
+export interface ManualControl {
+  /** "driver": a scripted human driver on a fixed route. "operator": the remote operator, via drive commands. */
+  by: "driver" | "operator";
+  /** -1..1 (reverse is slower). */
+  throttle: number;
+  /** -1..1, left to right. */
+  steer: number;
+  /** Next waypoint of the driver's route. */
+  wp: number;
+  /** Why it isn't moving, if it isn't (shown to the user). */
+  blocked: string | null;
+  /** How long the driver has been held up by something that isn't moving (they back up after a while). */
+  stuckTicks: number;
+}
+
 export interface Machine {
   id: string;
   name: string;
@@ -106,6 +122,11 @@ export interface Machine {
   proximity: number;
   /** Radio link to the site controller lost: until which tick, and the cell it stops in. */
   commsLost: { until: number; stop: Cell } | null;
+  /**
+   * Not under the fleet controller: a person drives it (the manned water truck) or the
+   * remote operator took over. The controller only knows its position, like GPS.
+   */
+  manual: ManualControl | null;
   clearTicks: number;
   waitTicks: number;
   idleTicks: number;
@@ -242,7 +263,10 @@ export type Command =
   | { type: "repairMachine"; machineId: string }
   /** Airborne dust, 0 (clear) to 1 (heavy): shortens sensor range; the fleet slows to match. */
   | { type: "setDust"; level: number }
-  | { type: "setComms"; machineId: string; seconds: number };
+  | { type: "setComms"; machineId: string; seconds: number }
+  | { type: "setManned"; on: boolean }
+  | { type: "takeControl"; machineId: string; on: boolean }
+  | { type: "drive"; machineId: string; throttle: number; steer: number };
 
 export interface TimedCommand {
   tick: number;

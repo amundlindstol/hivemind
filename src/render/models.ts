@@ -286,7 +286,46 @@ export function buildMachineModel(kind: MachineKind): MachineModel {
       return buildExcavator();
     case "drone":
       return buildDrone();
+    case "water":
+      return buildWaterTruck();
   }
+}
+
+/** Manned water truck: white cab, a steel tank and a spray bar at the back. */
+function buildWaterTruck(): MachineModel {
+  const root = new THREE.Group();
+  const g = new THREE.Group();
+  g.scale.setScalar(0.8);
+  root.add(g);
+  const white = mat(PALETTE.white, { roughness: 0.5 });
+  const blue = mat(0x2f6fb3, { roughness: 0.5 });
+  g.add(box(1.0, 0.12, 0.42, MATS.black, 0, 0.3, 0));
+  g.add(box(0.28, 0.3, 0.5, white, 0.4, 0.5, 0));
+  g.add(box(0.02, 0.14, 0.4, MATS.glass, 0.55, 0.56, 0));
+  g.add(box(0.03, 0.05, 0.06, MATS.light, 0.55, 0.42, 0.18));
+  g.add(box(0.03, 0.05, 0.06, MATS.light, 0.55, 0.42, -0.18));
+  const tankGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.66, 14);
+  tankGeo.rotateZ(Math.PI / 2);
+  const tank = new THREE.Mesh(tankGeo, MATS.steel);
+  tank.position.set(-0.13, 0.58, 0);
+  tank.castShadow = true;
+  g.add(tank);
+  g.add(box(0.04, 0.04, 0.5, blue, -0.5, 0.32, 0)); // spray bar
+  // A roof beacon: manned vehicles carry one.
+  const beacon = box(0.06, 0.06, 0.06, mat(0xffa21a, { emissive: 0xff8a00, emissiveIntensity: 0.9 }), 0.4, 0.68, 0);
+  g.add(beacon);
+  const wheels = [wheel(0.15, 0.1, 0.34, 0.24), wheel(0.15, 0.1, 0.34, -0.24), wheel(0.15, 0.1, -0.3, 0.24), wheel(0.15, 0.1, -0.3, -0.24)];
+  for (const w of wheels) g.add(w);
+  const ring = statusRing(0.6);
+  root.add(ring);
+  return {
+    root,
+    ring,
+    wheels,
+    pose(_art, _load, _cap, time) {
+      beacon.visible = Math.sin(time * 9) > -0.2;
+    },
+  };
 }
 
 // ------------------------------------------------------------------ people

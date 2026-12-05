@@ -6,6 +6,7 @@ export const SPECS: Record<MachineKind, MachineSpec> = {
   truck: { kind: "truck", speed: 9, speedLoaded: 6.5, capacity: 30, cycleSeconds: 6, sensorRange: 7, sensorFov: 2.6, flies: false },
   loader: { kind: "loader", speed: 5.5, speedLoaded: 5.5, capacity: 10, cycleSeconds: 6, sensorRange: 6, sensorFov: 3.8, flies: false },
   excavator: { kind: "excavator", speed: 3, speedLoaded: 3, capacity: 4, cycleSeconds: 9, sensorRange: 6, sensorFov: Math.PI * 2, flies: false },
+  water: { kind: "water", speed: 5, speedLoaded: 5, capacity: 0, cycleSeconds: 0, sensorRange: 0, sensorFov: 0, flies: false },
   drone: { kind: "drone", speed: 12, speedLoaded: 12, capacity: 0, cycleSeconds: 0, sensorRange: 9, sensorFov: Math.PI * 2, flies: true },
 };
 
@@ -52,6 +53,7 @@ export function createMachine(entry: FleetEntry, home: Cell): Machine {
     estopTicks: 0,
     proximity: Infinity,
     commsLost: null,
+    manual: null,
     clearTicks: 0,
     waitTicks: 0,
     idleTicks: 0,

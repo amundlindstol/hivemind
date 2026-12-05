@@ -1448,3 +1448,15 @@ table.grid td.wrap {
   height: 9px;
   border-radius: 50%;
 }
+
+.drive-hud {
+  background: rgba(0, 120, 104, 0.92);
+  color: #fff;
+  font-size: 12.5px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  max-width: 460px;
+}
+.machine-label.state-manual {
+  background: rgba(0, 130, 112, 0.92);
+}

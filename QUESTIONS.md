@@ -181,3 +181,16 @@ answer is shown.
 - **Question:** keep the template as the default even with a key, and make Claude an
   explicit "ask Claude" click, to save cost on a public demo?
 
+
+## 17. Manned water truck and remote takeover
+
+The water truck loops the main road on a fixed route; the fleet sees only its GPS.
+Taking control of a machine aborts its job (back to the auction) and its cells are
+held around its body while it moves. A driver assist stops the remote operator before
+people, machines and impassable ground: it can't be switched off.
+
+- **Default:** assist always on; the water truck is not a challenge sabotage; only
+  one machine can be driven at a time; arrows steer relative to the driver, not the
+  screen.
+- **Questions:** should the assist be switchable (to show the fleet coping with a
+  careless driver)? Should a remote-driven machine count against the challenge?

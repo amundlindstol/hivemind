@@ -88,6 +88,15 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
   stops in the one cell it already holds (it can't get new reservations), its job goes
   back to the auction, its scans stop reaching the shared map, and others route around
   it. The link comes back on its own and it rejoins the work.
+- **🚚 Manned truck** (key `m`): a person drives a water truck up and down the
+  main road. It isn't in the fleet's plan; the controller only knows its GPS
+  position, so autonomous machines give it room: they don't take a cell it is about
+  to enter, brake when it comes at them, and back off to their own cell when it
+  needs to pass.
+- **🕹 Take control:** select a ground machine and drive it yourself with the arrow
+  keys; Enter hands it back. While you drive, its job goes back to the auction, the
+  fleet treats it like the water truck, and a driver assist still stops you before a
+  person, another machine or a steep bank.
 - **🌫 Weather** (key `w`): dust shortens every sensor's reach and makes detections
   noisier, so the fleet slows down to always stop within what it can see. Clear,
   dusty (40%) or heavy (80%); the map hazes over, sensor cones shrink and the
@@ -202,6 +211,9 @@ npm run build && npm run smoke   # a real browser runs a mission on the built ap
 - **Degrade safely:** a machine that loses its radio finishes the one cell it holds
   and stops; dust lowers speed rather than hope; a 360° proximity ring covers the
   cameras' blind spots, so nothing moves off with a person beside it.
+- **Mixed fleets:** real sites keep manned machines. They aren't in the plan, so the
+  fleet keeps a margin around anything it can only see by GPS, including a machine a
+  remote operator has taken over.
 - **Replayable incidents:** deterministic replays make every surprising behaviour a
   test case.
 

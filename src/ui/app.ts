@@ -77,6 +77,7 @@ const STATE_LABEL: Record<string, string> = {
   awaiting_operator: "needs operator",
   broken: "broken",
   nolink: "no link",
+  manual: "manual",
 };
 
 const CALIB_COLORS: Record<string, string> = { rules: "#9aa4af", claude: "#d97757", jev: "#4fb3ff" };
@@ -204,6 +205,8 @@ export class App {
     view: h("div.view"),
     toolBtns: h("div.tools"),
     dustBtn: h("button.dust-btn", { title: "Weather: airborne dust shortens every sensor's reach (key w)" }, "🌫 Clear"),
+    waterBtn: h("button.water-btn", { title: "A manned water truck on the main road: the fleet only knows its GPS position (key m)" }, "🚚 Manned truck"),
+    driveHud: h("div.drive-hud", { style: { display: "none" } }),
     toolHint: h("div.tool-hint"),
     layers: h("div.layers"),
     hud: h("div.hud"),
@@ -350,9 +353,11 @@ export class App {
       el.toolBtns.append(b);
     }
     el.dustBtn.addEventListener("click", () => this.cycleDust());
+    el.waterBtn.addEventListener("click", () => this.toggleWater());
     el.toolBtns.append(
       h("button", { title: "Everyone leaves the site", on: { click: () => this.sim.enqueue({ type: "removePeople" }) } }, "Clear people"),
       el.dustBtn,
+      el.waterBtn,
     );
     const layerDefs: Array<[keyof SceneView["layers"], string]> = [
       ["paths", "paths"],
@@ -380,6 +385,7 @@ export class App {
           ["awaiting_decision", "deciding"],
           ["awaiting_operator", "needs operator"],
           ["nolink", "no radio link"],
+          ["manual", "manual / manned"],
         ] as const
       ).map(([s, label]) => h("span", h("span.dot", { style: { background: hex(STATE_COLORS[s]) } }), label)),
       h("span", h("span.dot", { style: { background: "#5ce1e6" } }), "perceived person"),
@@ -397,7 +403,7 @@ export class App {
       ),
       el.eyeFoot,
     );
-    el.view.append(h("div.toolbar", el.toolBtns, el.toolHint, el.caption, el.challengeBar, el.beliefNote), el.layers, el.eye, el.hud, legend, el.operator, el.toast);
+    el.view.append(h("div.toolbar", el.toolBtns, el.toolHint, el.caption, el.challengeBar, el.beliefNote, el.driveHud), el.layers, el.eye, el.hud, legend, el.operator, el.toast);
 
     const tabs: Array<[Tab, string]> = [
       ["events", "Event log"],
@@ -859,8 +865,30 @@ export class App {
   }
 
   private bindKeys(): void {
+    window.addEventListener("keyup", (e) => {
+      if (this.keysDown.delete(e.key)) this.sendDrive();
+    });
+    window.addEventListener("blur", () => {
+      this.keysDown.clear();
+      this.sendDrive();
+    });
     window.addEventListener("keydown", (e) => {
       if ((e.target as HTMLElement).tagName === "TEXTAREA") return;
+      if (this.driving && e.key.startsWith("Arrow")) {
+        e.preventDefault();
+        this.keysDown.add(e.key);
+        this.sendDrive();
+        return;
+      }
+      if (this.driving && e.key === "Enter") {
+        e.preventDefault();
+        this.handBack();
+        return;
+      }
+      if (e.key === "m") {
+        this.toggleWater();
+        return;
+      }
       if (e.key === " ") {
         e.preventDefault();
         this.togglePause();
@@ -1429,6 +1457,72 @@ export class App {
     this.sim.enqueue({ type: "setDust", level: levels[(i + 1) % levels.length]! });
   }
 
+  private toggleWater(): void {
+    if (this.replay) return this.toast("Reset to leave replay mode first.");
+    if (this.challenge) return this.toast("No traffic changes during the challenge.");
+    const on = !this.sim.machine("W1");
+    this.sim.enqueue({ type: "setManned", on });
+    if (on) this.toast("A person drives the water truck up and down the main road. The fleet can't plan for them; it gives them room.");
+  }
+
+  // ----------------------------------------------------------- remote driving
+
+  /** Machine the user is driving, and the input last sent (commands go out only on change). */
+  private driving: { id: string; throttle: number; steer: number } | null = null;
+  private readonly keysDown = new Set<string>();
+
+  private takeControl(id: string): void {
+    if (this.replay) return this.toast("Reset to leave replay mode first.");
+    if (this.challenge) return this.toast("No remote driving during the challenge.");
+    const m = this.sim.machine(id);
+    if (!m || m.spec.flies || m.kind === "water" || m.broken) return this.toast("Only working ground machines can be driven remotely.");
+    if (this.driving) this.handBack();
+    this.sim.enqueue({ type: "takeControl", machineId: id, on: true });
+    this.driving = { id, throttle: 0, steer: 0 };
+    this.select(id);
+    this.toast(`You're driving ${m.name}. Arrows to drive, Enter to hand it back.`);
+  }
+
+  private handBack(): void {
+    const d = this.driving;
+    if (!d) return;
+    this.sim.enqueue({ type: "takeControl", machineId: d.id, on: false });
+    this.driving = null;
+    this.keysDown.clear();
+    this.toast(`${d.id} handed back to the fleet.`);
+  }
+
+  /** Arrow keys -> a drive command when the input changes. */
+  private sendDrive(): void {
+    const d = this.driving;
+    if (!d) return;
+    const k = this.keysDown;
+    const throttle = (k.has("ArrowUp") ? 1 : 0) - (k.has("ArrowDown") ? 1 : 0);
+    // Screen-relative steering would fight the orbit camera; this is the driver's left and right.
+    const steer = (k.has("ArrowRight") ? 1 : 0) - (k.has("ArrowLeft") ? 1 : 0);
+    if (throttle === d.throttle && steer === d.steer) return;
+    d.throttle = throttle;
+    d.steer = steer;
+    this.sim.enqueue({ type: "drive", machineId: d.id, throttle, steer });
+  }
+
+  private refreshDrive(): void {
+    const d = this.driving;
+    const m = d ? this.sim.machine(d.id) : undefined;
+    // Handed back elsewhere (a breakdown, a rewind, a reset): stop driving.
+    if (d && (!m || !m.manual)) {
+      this.driving = null;
+      this.keysDown.clear();
+    }
+    const hud = this.el.driveHud;
+    const text = m?.manual
+      ? `🕹 Driving ${m.id} · ${(Math.abs(m.speed) * 5 * 3.6).toFixed(0)} km/h${m.manual.blocked ? ` · assist holding: ${m.manual.blocked}` : ""} · ↑↓ ←→ to drive · Enter hands back`
+      : "";
+    hud.style.display = text ? "" : "none";
+    if (hud.textContent !== text) hud.textContent = text;
+    this.el.waterBtn.classList.toggle("on", !!this.sim.machine("W1"));
+  }
+
   private refreshDust(): void {
     const d = this.sim.dust;
     const label = d <= 0 ? "🌫 Clear" : d < 0.6 ? "🌫 Dusty" : "🌫 Heavy dust";
@@ -1440,6 +1534,7 @@ export class App {
   private refreshLive(): void {
     this.refreshTimeline();
     this.refreshDust();
+    this.refreshDrive();
     this.refreshChallenge();
     if (this.fc && (this.sim.tick !== this.fc.tick || this.sim.queued().length !== this.fc.queued)) {
       this.closeForecast("The site moved on, so the forecast was closed.", false);
@@ -1586,7 +1681,7 @@ export class App {
   private refreshFleet(force = false): void {
     const sim = this.sim;
     const w = this.why;
-    const key = JSON.stringify([this.view.selected, sim.machines.map((m) => [m.state, m.thought, m.load?.tonnes ?? 0, m.broken]), w && [w.machineId, w.tick, w.source, w.answer, w.pending, this.showFacts]]);
+    const key = JSON.stringify([this.view.selected, sim.machines.map((m) => [m.state, m.thought, m.load?.tonnes ?? 0, m.broken]), w && [w.machineId, w.tick, w.source, w.answer, w.pending, this.showFacts], this.driving?.id]);
     if (force) (this.el.fleet as HTMLElement & { _key?: string })._key = "";
     renderIf(this.el.fleet, key, () => sim.machines.map((m) => this.renderMachine(m)));
   }
@@ -1594,7 +1689,7 @@ export class App {
   private renderMachine(m: Machine): HTMLElement {
     const sel = this.view.selected === m.id;
     const color = hex(STATE_COLORS[m.state]);
-    const kind = { truck: "hauler · 30 t", loader: "wheel loader", excavator: "excavator", drone: "survey drone" }[m.kind];
+    const kind = { truck: "hauler · 30 t", loader: "wheel loader", excavator: "excavator", drone: "survey drone", water: "water truck · manned" }[m.kind];
     const card = h(
       `div.machine${sel ? ".sel" : ""}`,
       { on: { click: () => this.select(sel ? null : m.id) } },
@@ -1619,6 +1714,13 @@ export class App {
           "div.actions",
           h("button.btn.small.why-btn", { title: "Explain from the machine's state (key y)", on: { click: (e: Event) => (e.stopPropagation(), this.askWhy(m.id)) } }, "Why?"),
           h("button.btn.small", { on: { click: (e: Event) => (e.stopPropagation(), this.view.focusOn(m.id)) } }, "Center"),
+          !m.spec.flies && m.kind !== "water" && !m.broken
+            ? h(
+                "button.btn.small",
+                { title: "Drive it yourself with the arrow keys (remote operation)", on: { click: (e: Event) => (e.stopPropagation(), this.driving?.id === m.id ? this.handBack() : this.takeControl(m.id)) } },
+                this.driving?.id === m.id ? "Hand back" : "🕹 Take control",
+              )
+            : null,
           h(
             "button.btn.small",
             { on: { click: (e: Event) => (e.stopPropagation(), this.sim.enqueue({ type: m.broken ? "repairMachine" : "breakMachine", machineId: m.id })) } },
@@ -1737,7 +1839,7 @@ export class App {
   private renderProductivity(): Node[] {
     const r = productivity(this.sim);
     if (!r) return [h("div.small.muted", "Start a mission to see throughput and where each machine's time goes.")];
-    const kindLabel = { truck: "hauler", loader: "wheel loader", excavator: "excavator", drone: "drone" };
+    const kindLabel = { truck: "hauler", loader: "wheel loader", excavator: "excavator", drone: "drone", water: "water truck" };
     const rows = r.machines.map(({ machine: m, shares }) =>
       h(
         "tr",
@@ -1912,6 +2014,7 @@ export class App {
       h("p", h("b", "No AI in the control loop. "), "Work is allocated by a contract-net auction, paths by A* on the fleet's shared map, traffic by cell reservations and one-lane corridor locks with deadlock breaking. A deterministic safety layer stops machines near perceived people and always overrides."),
       h("p", h("b", "Honest perception. "), "Machines never read ground truth for dynamic things. Sensors have range, field of view, occlusion, noise, misclassification and ghosts; detections from every machine (and the drone) are fused into shared tracks. The machine's-eye view (E) shows one machine's raw detections next to the truth; the fleet's-belief view (B) shows the whole map as the fleet knows it."),
       h("p", h("b", "Degrading safely. "), "Dust shortens sensor reach, so machines slow to stop within what they can still see. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."),
+      h("p", h("b", "Manned machines. "), "The water truck (key m) is driven by a person. The controller knows only its GPS position, not its intent, so autonomous machines won't take a cell it is about to enter, brake when it heads their way and back off to their own cell to let it pass. Take control of any ground machine to drive it yourself: its job goes back to the auction and the fleet treats it the same way. A driver assist still stops you before a person, a machine or a bank."),
       h("p", h("b", "Explainable. "), "Why? (Y) answers from facts read off a machine's typed state (its job, who holds the cell it waits for, safety tracks, link, weather, last decision) and cites them. An LLM can phrase the answer, but only from those facts."),
       h("p", h("b", "Forking the future. "), "A run is a pure function of its seed and timed commands, so any moment can be rebuilt and played forward. 🔮 Compare options forks the site and plays each plan variant to the end in parallel workers before anything moves; the timeline rewinds to any moment and replays it exactly until you change something. The challenge scores your sabotage against the undisturbed run, forecast the same way."),
       h("p", h("b", "Deterministic and replayable. "), "The simulation is a pure function of (seed, timed commands). Plans and decisions enter as commands, so every run can be exported and replayed exactly without calling a model again."),

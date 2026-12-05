@@ -76,6 +76,24 @@ for (let seed = 1; seed <= n; seed++) {
       sim.enqueue({ type: "setComms", machineId: m.id, seconds: secs });
       events.push(`radio ${m.id} ${secs}s@${t}`);
     }
+    // FUZZ_NO_MANUAL=1: no manned water truck and no operator takeovers.
+    if (!process.env.FUZZ_NO_MANUAL) {
+      if (r.chance(0.01)) {
+        const on = !sim.machine("W1");
+        sim.enqueue({ type: "setManned", on });
+        events.push(`water ${on ? "on" : "off"}@${t}`);
+      }
+      const driven = sim.machines.find((m) => m.manual?.by === "operator");
+      if (driven) {
+        // A clumsy operator: random throttle and steering, handing back after a while.
+        if (r.chance(0.08)) sim.enqueue({ type: "takeControl", machineId: driven.id, on: false });
+        else sim.enqueue({ type: "drive", machineId: driven.id, throttle: r.pick([-1, 0, 1, 1]), steer: r.pick([-1, 0, 0, 1]) });
+      } else if (r.chance(0.006)) {
+        const m = r.pick(sim.machines.filter((m) => !m.spec.flies && m.kind !== "water" && !m.broken));
+        sim.enqueue({ type: "takeControl", machineId: m.id, on: true });
+        events.push(`takeover ${m.id}@${t}`);
+      }
+    }
     for (const [tt, id] of setTimeoutTick) if (tt === t) sim.enqueue({ type: "repairMachine", machineId: id });
     if (t === 9000) sim.enqueue({ type: "removePeople" });
     runHeadless(sim, 50, { operatorDelayTicks: 60 });
@@ -94,6 +112,7 @@ for (let seed = 1; seed <= n; seed++) {
   const status = !done ? "STUCK" : silentStall ? "SLOW " : "ok ";
   if (!done || silentStall) fails++;
   if (silentStall) console.log(`   silent stall: ${silentStall}`);
+  if (only !== null) for (const e of sim.events) if (e.text.includes("INCIDENT")) console.log(`   ${e.tick} ${e.text}`);
   console.log(`seed ${seed} ${status} t=${sim.seconds.toFixed(0)}s delivered=${sim.metrics.tonnesDelivered} inc=${sim.metrics.incidents} dec=${sim.metrics.decisions} op=${sim.metrics.operatorCalls} ${events.join(" ")}`);
   if (!done && only !== null) {
     console.log("piles", sim.piles.map((p) => `${p.def.id}:${p.tonnes.toFixed(1)}`).join(" "), "dust", sim.dust, "inFlight", sim.tasks.map((t) => `${t.spec.id}:${t.inFlight}`).join(" "), "loads", sim.machines.map((m) => `${m.id}:${m.load?.tonnes ?? 0}`).join(" "));
