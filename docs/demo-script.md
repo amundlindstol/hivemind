@@ -82,7 +82,7 @@ Click an event in the log, say the first e-stop, or drag the timeline back.
 
 ## 2:50 Replay (10 s)
 
-Press **Export**, then **Replay…** and pick the downloaded file. At the end the app
+Open the **⋯** menu, press **Export run**, then **Replay a run…** and pick the downloaded file. At the end the app
 confirms the replay reproduced the original state exactly.
 
 > "Every AI answer entered the simulation as a timed command, so the whole run
@@ -121,7 +121,7 @@ confirms the replay reproduced the original state exactly.
 - **💬 Ask** after a messy run: "What happened to T2?" Each sentence cites log
   entries; click one with a time and the timeline rewinds to just before it, so the
   answer can be checked by watching it happen.
-- **📋 Report** (`r`) at the end: the shift summarised from logged facts, every
+- **📋 Shift report** (`r`, or the **⋯** menu) at the end: the shift summarised from logged facts, every
   sentence with its sources. Hover a citation for the fact. With a key, Claude's
   version shows how many sentences the fact check removed.
 - **Decisions tab → Learning from the operator** after a few hand-overs: the table

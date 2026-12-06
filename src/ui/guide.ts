@@ -229,12 +229,12 @@ export const TOUR: readonly TourStep[] = [
   {
     targets: ["brains", "time"],
     title: "9 · The brains and the clock",
-    text: "Choose who plans (an LLM, or offline rules) and who answers the machines' quick questions. Without API keys everything runs offline. Speed time up to 32×.",
+    text: "The 🧠 button chooses who plans (an LLM, or offline rules) and who answers the machines' quick questions. Without API keys everything runs offline. Next to it, pause or speed time up to 32×.",
   },
   {
     targets: ["extras"],
     title: "10 · Ready-made tours and games",
-    text: "Watch the 5-minute showcase, or try the Challenge: break the fleet on a budget. ❓ Guide explains how it all works and brings this tour back.",
+    text: "▶ plays the 5-minute showcase, and 🎯 is the Challenge: break the fleet on a budget. ⋯ holds the shift report, share links, replays and reset. ❓ explains how it all works and brings this tour back.",
   },
 ];
 

@@ -251,9 +251,10 @@ docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8
   truck-bound verdict. Try the same haul with 2 trucks and with 4.
 - **Fast-forward:** speeds up to 32×, or **⏭ 1 min** (key `n`) to jump ahead. A jump
   stops early if a machine asks for the operator, a task stalls or the mission ends.
-- **🔗 Share:** copies a link with the whole run in it (seed and commands, compressed
+- **⋯ menu (top right):** the shift report, share links, export, replay and reset.
+- **🔗 Copy share link:** copies a link with the whole run in it (seed and commands, compressed
   into the URL; nothing is stored on a server). Opening it replays the run exactly.
-- **Export / Replay:** download a run, reload, replay it exactly.
+- **Export run / Replay a run:** download a run, reload, replay it exactly.
 
 A timed walkthrough for a recording or live demo is in [docs/demo-script.md](docs/demo-script.md).
 

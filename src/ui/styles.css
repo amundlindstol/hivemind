@@ -2050,3 +2050,122 @@ table.grid td.wrap {
 .ladder.compact .lv-live::before {
   content: "● ";
 }
+
+/* ---------------------------------------------------------------- top bar drop-downs */
+.topbar {
+  position: relative;
+  z-index: 40;
+}
+.dropdown {
+  position: relative;
+  flex: none;
+}
+.menu-pop {
+  display: none;
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 50;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5);
+  min-width: 200px;
+}
+.dropdown.open .menu-pop {
+  display: block;
+}
+.dropdown.open > .btn {
+  background: #2c3541;
+}
+.dropdown[data-tour="brains"] .menu-pop {
+  left: 0;
+  right: auto;
+  width: 290px;
+}
+.menu-ai .menu-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin: 10px 0 5px;
+}
+.menu-ai .menu-label:first-child {
+  margin-top: 0;
+}
+.menu-ai .menu-label .muted {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.menu-ai p {
+  margin: 10px 0 0;
+}
+.menu-list {
+  display: flex;
+  flex-direction: column;
+}
+.menu-list button {
+  text-align: left;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  padding: 7px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  font: inherit;
+}
+.menu-list button:hover {
+  background: var(--panel-2);
+}
+.menu-list hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 4px 0;
+}
+.ai-btn {
+  white-space: nowrap;
+}
+.ai-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 5px;
+  vertical-align: 1px;
+}
+.ai-dot.on {
+  background: var(--green);
+}
+.ai-dot.off {
+  background: var(--amber);
+}
+.topbar .btn,
+.topbar .group {
+  white-space: nowrap;
+  flex: none;
+}
+/* narrower screens: the buttons keep their icon; the name moves to the tooltip */
+@media (max-width: 1250px) {
+  .topbar .lbl {
+    display: none;
+  }
+  .topbar .seg button[data-speed="0.5"],
+  .topbar .seg button[data-speed="2"] {
+    display: none;
+  }
+}
+@media (max-width: 1000px) {
+  .topbar .site-select {
+    max-width: 120px;
+  }
+  .topbar .seg button[data-speed="8"],
+  .topbar .clock {
+    display: none;
+  }
+}
+@media (max-width: 860px) and (min-width: 761px) {
+  .topbar .brand {
+    font-size: 0;
+  }
+}

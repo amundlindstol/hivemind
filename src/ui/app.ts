@@ -280,6 +280,7 @@ export class App {
     eyeFrame: h("div.eye-frame"),
     eyeFoot: h("div.eye-foot"),
     healthNote: h("span.badge", "AI: checking…"),
+    aiBtn: h("button.btn.small.ai-btn", { title: "Who plans missions and who answers the machines' quick questions" }),
   };
 
   constructor() {
@@ -342,22 +343,42 @@ export class App {
       h("div.brand", h("div.hex"), "HIVEMIND", h("small", "autonomous site ops · demo")),
       el.modeBadge,
       h("div.spacer"),
-      h("div.group", { "data-tour": "brains" }, h("label", "Planner"), el.plannerSeg),
-      h("div.group", { "data-tour": "brains" }, h("label", "Decisions"), el.engineSeg),
-      el.healthNote,
+      // The two AI choices sit behind one button that says what is chosen; the bar stays one line.
+      this.dropdown(
+        el.aiBtn,
+        h(
+          "div.menu-ai",
+          { "data-tour": "brains" },
+          h("div.menu-label", "Planner", h("span.muted", " · writes the to-do list for a mission")),
+          el.plannerSeg,
+          h("div.menu-label", "Decisions", h("span.muted", " · answers the machines' quick questions")),
+          el.engineSeg,
+          h("div.menu-label", "AI server"),
+          el.healthNote,
+          h("p.small.muted", "Without API keys everything runs offline: a keyword planner and a rule engine."),
+        ),
+        "brains",
+      ),
       h("div.group", { "data-tour": "time" }, el.pauseBtn, el.speedSeg, el.skipBtn, el.clock),
       h(
         "div.group",
         { "data-tour": "extras" },
-        h("button.btn.small", { title: "How it works, explained simply, and a tour of the dashboard (key ?)", on: { click: () => this.openGuide() } }, "❓ Guide"),
-        h("button.btn.small", { title: "Scripted tour with captions", on: { click: () => this.startShowcase() } }, "▶ Showcase"),
-        h("button.btn.small", { title: "Try to break the fleet with a sabotage budget", on: { click: () => this.startChallenge() } }, "🎯 Challenge"),
+        h("button.btn.small", { title: "Guide: how it works, explained simply, and a tour of the dashboard (key ?)", on: { click: () => this.openGuide() } }, "❓", h("span.lbl", " Guide")),
+        h("button.btn.small", { title: "Showcase: a scripted 5-minute tour with captions", on: { click: () => this.startShowcase() } }, "▶", h("span.lbl", " Showcase")),
+        h("button.btn.small", { title: "Challenge: try to break the fleet with a sabotage budget", on: { click: () => this.startChallenge() } }, "🎯", h("span.lbl", " Challenge")),
         this.sitePicker(),
-        h("button.btn.small", { title: "Start over with a fresh site", on: { click: () => this.reset() } }, "Reset"),
-        h("button.btn.small", { title: "Shift report from the logged facts (key r)", on: { click: () => this.openReport() } }, "📋 Report"),
-        h("button.btn.small", { title: "Copy a link that replays this run exactly", on: { click: () => void this.shareRun() } }, "🔗 Share"),
-        h("button.btn.small", { title: "Download this run (replays exactly)", on: { click: () => this.exportRun() } }, "Export"),
-        h("button.btn.small", { title: "Replay a downloaded run", on: { click: () => this.importRun() } }, "Replay…"),
+        this.dropdown(
+          h("button.btn.small", { title: "Report, share, export, replay, reset" }, "⋯"),
+          h(
+            "div.menu-list",
+            h("button", { title: "Shift report from the logged facts (key r)", on: { click: () => this.openReport() } }, "📋 Shift report"),
+            h("button", { title: "Copy a link that replays this run exactly", on: { click: () => void this.shareRun() } }, "🔗 Copy share link"),
+            h("button", { title: "Download this run (replays exactly)", on: { click: () => this.exportRun() } }, "⬇ Export run"),
+            h("button", { title: "Replay a downloaded run", on: { click: () => this.importRun() } }, "⏯ Replay a run…"),
+            h("hr"),
+            h("button", { title: "Start over with a fresh site", on: { click: () => this.reset() } }, "↺ Reset the site"),
+          ),
+        ),
       ),
     );
 
@@ -1268,6 +1289,37 @@ export class App {
   }
 
   // ------------------------------------------------------------------ sites
+
+  /**
+   * A button with a panel that drops down under it. A click outside, Escape, or a click on
+   * one of the panel's plain buttons (a menu item, not a segmented choice) closes it.
+   */
+  private dropdown(button: HTMLElement, panel: HTMLElement, tour?: string): HTMLElement {
+    const wrap = h("div.dropdown", button, h("div.menu-pop", panel));
+    if (tour) wrap.dataset.tour = tour;
+    const close = () => {
+      wrap.classList.remove("open");
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+    const outside = (e: Event) => {
+      if (!wrap.contains(e.target as Node)) close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") (e.stopImmediatePropagation(), close());
+    };
+    button.addEventListener("click", () => {
+      if (wrap.classList.contains("open")) return close();
+      for (const o of document.querySelectorAll(".dropdown.open")) o.classList.remove("open");
+      wrap.classList.add("open");
+      document.addEventListener("pointerdown", outside, true);
+      document.addEventListener("keydown", onKey, true);
+    });
+    panel.addEventListener("click", (e) => {
+      if ((e.target as HTMLElement).closest(".menu-list > button")) close();
+    });
+    return wrap;
+  }
 
   private sitePicker(): HTMLElement {
     const sel = h(
@@ -2183,8 +2235,19 @@ export class App {
     for (const b of el.speedSeg.querySelectorAll<HTMLButtonElement>("button")) b.classList.toggle("on", !this.paused && Number(b.dataset.speed) === this.speed);
     for (const b of el.plannerSeg.querySelectorAll<HTMLButtonElement>("button")) b.classList.toggle("on", b.dataset.mode === this.host.plannerMode);
     for (const b of el.engineSeg.querySelectorAll<HTMLButtonElement>("button")) b.classList.toggle("on", b.dataset.engine === this.host.engine);
+    this.refreshAiButton();
     for (const b of el.layers.querySelectorAll<HTMLButtonElement>("button")) b.classList.toggle("on", this.view.layers[b.dataset.layer as keyof SceneView["layers"]]);
     el.beliefNote.style.display = this.view.layers.belief ? "" : "none";
+  }
+
+  /** "🧠 Offline · Rules ▾": the planner actually in use and the decision engine. */
+  private refreshAiButton(): void {
+    const hl = this.host.health;
+    const mode = this.host.plannerMode;
+    const planner = mode === "offline" || (mode === "auto" && !hl?.claude) ? "Offline" : "LLM";
+    const engine = { rules: "Rules", claude: "Claude", jev: "Jev" }[this.host.engine];
+    const dot = h(`span.ai-dot.${hl?.claude ? "on" : "off"}`);
+    this.el.aiBtn.replaceChildren("🧠 ", dot, h("span.lbl", `${planner} · ${engine}`), " ▾");
   }
 
   private refreshHealth(): void {
@@ -2205,6 +2268,7 @@ export class App {
       b.disabled = e !== "rules" && !hl?.[e];
     }
     for (const b of this.el.plannerSeg.querySelectorAll<HTMLButtonElement>("button")) b.disabled = b.dataset.mode === "llm" && !hl?.claude;
+    this.refreshAiButton();
   }
 
   private refreshPlanner(): void {
