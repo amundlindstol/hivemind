@@ -745,6 +745,7 @@ export class Simulation {
       if (m.stay && !m.job && !this.offline(m) && !m.pendingDecision) m.job = { type: "park", taskId: null, spot: m.stay };
     }
     if (!this.missionActive()) {
+      this.standDown();
       this.parkIdle();
       return;
     }
@@ -956,6 +957,30 @@ export class Simulation {
     const dump = this.dumps.find((d) => d.def.accepts.includes(load.material)) ?? this.dumps[0]!;
     tr.job = { type: "dispose", dumpId: dump.def.id, phase: "to_dump", timer: 0 };
     tr.thought = `Carrying ${load.tonnes.toFixed(0)} t from an aborted trip; tipping it at ${dump.def.name}.`;
+  }
+
+  /**
+   * No mission running: jobs that only exist to serve one (a loader at its pile, the drone's
+   * patrol of the haul roads) end, so those machines go home too. A mission without "then
+   * park" otherwise left the loader waiting at the face for trucks that would never come.
+   */
+  private standDown(): void {
+    for (const m of this.machines) {
+      if (this.offline(m) || m.pendingDecision) continue;
+      if (m.job?.type === "serve") {
+        const p = this.pile(m.job.pileId);
+        if (p?.servedBy === m.id) p.servedBy = null;
+        m.job = null;
+        m.path = [];
+        m.idleTicks = 40;
+        m.thought = "Mission complete: no more trucks to load.";
+      } else if (m.job?.type === "patrol" && m.spec.flies) {
+        m.job = null;
+        m.path = [];
+        m.idleTicks = 40;
+        m.thought = "Mission complete: nothing left to watch.";
+      }
+    }
   }
 
   private parkIdle(): void {

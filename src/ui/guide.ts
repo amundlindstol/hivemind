@@ -69,7 +69,7 @@ export const LEVELS: readonly Level[] = [
     speed: "10 times a second",
     short: "Hands out jobs, finds routes, keeps traffic moving.",
     eli5: "Like a playground with rules everyone follows. Jobs are handed out by a show of hands: every machine says how quickly it could do it, and the best offer wins. Each machine finds its way like solving a maze, books the next square before driving onto it, keeps right on the road and takes turns on the one-lane ramp. Nobody needs to be clever, so nobody can be clever in the wrong way.",
-    real: "A contract-net auction allocates work, A* plans paths on the fleet's shared map, and traffic uses cell reservations, keep-right lane costs, one-lane corridor locks and deadlock breaking. All deterministic code: no model is in the control loop.",
+    real: "A contract-net auction allocates work, A* plans paths on the fleet's shared map, and traffic uses cell reservations, keep-right lane costs, one-lane corridor locks and deadlock breaking. All deterministic code: no model is in the control loop. When a mission is done, every machine stands down and parks, the loader and the drone included.",
     live: (sim) => {
       const ground = sim.machines.filter((m) => !m.spec.flies);
       const busy = ground.filter((m) => m.job).length;

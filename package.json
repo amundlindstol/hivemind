@@ -19,6 +19,7 @@
     "test:watch": "vitest",
     "headless": "tsx scripts/headless.ts",
     "fuzz": "tsx scripts/fuzz.ts",
+    "inspect": "tsx scripts/inspect.ts",
     "traffic": "tsx scripts/traffic.ts",
     "showcase:headless": "tsx scripts/showcase.ts",
     "start": "NODE_ENV=production tsx server/index.ts",

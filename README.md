@@ -305,6 +305,7 @@ npm test                     # unit + scenario tests
 npm run fuzz -- 60           # 60 seeds of random people, debris, breakdowns, dust, rain, night, electric trucks, radio loss, sensor faults, blasts, faults, takeovers and mission changes
 FUZZ_SITE=mine npm run fuzz -- 60   # the same on the open-cut mine
 npm run traffic              # smoothness: head-on meetings, time stood waiting, when loaders and the excavator start
+npm run inspect -- run.json 600   # replay a downloaded run and print what every machine is doing, every 600 ticks
 npm run showcase:headless    # the showcase script without a browser
 npm run eval                 # compare decision engines on labelled cases
 npm run build && npm run smoke   # a real browser runs a mission on the built app
