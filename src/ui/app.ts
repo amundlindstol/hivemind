@@ -2029,10 +2029,13 @@ export class App {
     requestAnimationFrame((t) => this.frame(t));
   }
 
-  /** During the showcase, a simulated remote operator answers after 12 s if you don't. */
+  /**
+   * During the showcase, a simulated remote operator answers after 12 s if you don't. In the
+   * challenge you are the saboteur, so the site's own operator answers every question, after 5 s.
+   */
   private autoOperator(): void {
     for (const req of this.sim.operatorRequests()) {
-      if (this.sim.tick - req.tick < 120) continue;
+      if (this.sim.tick - req.tick < (this.challenge ? 50 : 120)) continue;
       const rules = decideByRules(req);
       const choice = rules.choice !== "request_operator" ? rules.choice : req.options.find((o) => o !== "request_operator" && o !== "wait") ?? req.options[0]!;
       this.host.operatorAnswer(req, choice);
@@ -2601,16 +2604,18 @@ export class App {
       .map(([k, v]) => `${k}: ${v}`)
       .join(" · ");
     const last = this.sim.decisionLog.filter((d) => d.request.id === r.id).at(-1);
+    // In the challenge you play against the fleet: the site's operator answers, not you.
+    const siteAnswers = !!this.challenge;
     return h(
       "div.op-card",
-      h("h4", `Remote operator needed · ${r.machineId}`),
+      h("h4", siteAnswers ? `Site operator on it · ${r.machineId}` : `Remote operator needed · ${r.machineId}`),
       h("div", r.question),
       last ? h("div.ctx", `Engine said “${last.result.choice}” at ${Math.round(last.result.confidence * 100)}%: ${last.result.rationale}`) : null,
       h("div.ctx.mono", ctx),
       h(
         "div.row",
         ...r.options
-          .filter((o) => o !== "request_operator")
+          .filter((o) => o !== "request_operator" && !siteAnswers)
           .map((o) => h("button.btn.small", { on: { click: () => this.host.operatorAnswer(r, o) } }, o.replace(/_/g, " "))),
         h("button.btn.small", { on: { click: () => (this.select(r.machineId), this.view.focusOn(r.machineId)) } }, "Look"),
       ),

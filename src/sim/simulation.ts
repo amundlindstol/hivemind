@@ -1811,7 +1811,9 @@ export class Simulation {
       const corridorOk =
         physicallyFree &&
         free &&
-        (intoRamp ? this.traffic.corridorAllows(m.id, next, after, m.path, m.pathIndex + 1, this.tick) : this.traffic.corridorAllows(m.id, m.cell, next, m.path, m.pathIndex, this.tick));
+        (intoRamp
+          ? this.traffic.corridorAllows(m.id, next, after, m.path, m.pathIndex + 1, this.tick, this.stuckInCorridor)
+          : this.traffic.corridorAllows(m.id, m.cell, next, m.path, m.pathIndex, this.tick, this.stuckInCorridor));
       if (!physicallyFree || !free || !corridorOk) {
         m.waitTicks++;
         this.brake(m);
@@ -1865,6 +1867,12 @@ export class Simulation {
     m.state = "driving";
     return "moving";
   }
+
+  /** A machine in a one-lane stretch that won't move on its own: broken, held, off the radio, or with no route. */
+  private readonly stuckInCorridor = (id: string): boolean => {
+    const o = this.machine(id);
+    return !o || o.broken || this.offline(o) || o.hold !== null || (o.path.length === 0 && o.waitTicks === 0 && o.speed < 0.01);
+  };
 
   private atCellCenter(m: Machine): boolean {
     const c = cellCenter(m.cell);

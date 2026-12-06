@@ -99,8 +99,11 @@ export class TrafficController {
   /**
    * Ask to move from `from` into `to`. Returns false if a corridor lock forbids
    * entering (opposite traffic inside, or fairness says the other side goes).
+   * `stuck` names occupants that won't move on their own (broken, held, no route): they
+   * don't hold the direction, or nobody could ever come in to clear the way for them.
+   * Cell reservations still keep everyone apart.
    */
-  corridorAllows(machineId: string, from: Cell, to: Cell, path: readonly Cell[], pathIndex: number, tick: number): boolean {
+  corridorAllows(machineId: string, from: Cell, to: Cell, path: readonly Cell[], pathIndex: number, tick: number, stuck?: (id: string) => boolean): boolean {
     const target = this.corridorOf(to);
     if (!target) return true;
     const current = this.corridorOf(from);
@@ -125,7 +128,7 @@ export class TrafficController {
     const mineEntry = { since: prev?.since ?? tick, lastAsk: tick };
     target.waiting.set(dir, mineEntry);
     const other = fresh(target.waiting.get(-dir));
-    const occupied = target.occupants.size > 0;
+    const occupied = [...target.occupants].some((id) => !stuck?.(id));
     if (occupied && target.direction !== dir) return false;
     // Fairness: if the other side has waited 15 s longer, stop feeding this direction.
     if (occupied && other && other.since + 150 < mineEntry.since) return false;

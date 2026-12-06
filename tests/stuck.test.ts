@@ -1,0 +1,21 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { Simulation } from "../src/sim/simulation";
+import type { TimedCommand } from "../src/sim/types";
+
+describe("a machine boxed in on the one-lane ramp", () => {
+  it("doesn't keep out the excavator coming to free it (recorded challenge run)", () => {
+    // A player's challenge run: T1 broken on the ramp, rocks above and below it, two people,
+    // and the operator answering "wait". The ramp's direction lock used to keep X1 out for good.
+    const rec = JSON.parse(readFileSync(new URL("./fixtures/challenge-ramp-trap.json", import.meta.url), "utf8")) as { seed: number; commands: TimedCommand[] };
+    const sim = new Simulation({ seed: rec.seed });
+    let i = 0;
+    while (sim.tick < 9000 && sim.mission?.doneTick == null) {
+      while (i < rec.commands.length && rec.commands[i]!.tick === sim.tick) sim.enqueue(rec.commands[i++]!.command);
+      sim.step();
+    }
+    expect(sim.metrics.tonnesDelivered).toBe(240);
+    expect(sim.mission?.doneTick).not.toBeNull();
+    expect(sim.metrics.incidents).toBe(0);
+  });
+});
