@@ -222,6 +222,20 @@ function reachOf(kind: MachineKind): string {
   return `sees ${s.sensorRange * CELL_METERS} m · ${deg >= 359 ? "all round" : `${deg}° wide`}`;
 }
 
+/** Is the image recognition real? (It is simulated, and the guide should say so plainly.) */
+export const RECOGNITION = {
+  eli5: "No, and that's on purpose. No computer looks at camera pictures here. Instead, the simulation plays the part of a good detector, mistakes included: like a referee who knows where everyone really is and then tells each machine only what its sensors could have noticed. Far away, in the dust or in the dark, it notices less and mixes things up more. That way every run can be replayed exactly, and the fleet has to stay safe with imperfect eyes, as a real one must.",
+  steps: [
+    "What's in view: the cells within the sensor's reach and view angle, with a clear line of sight (a rock pile hides what's behind it; the drone looks down, so nothing hides from it).",
+    "Is it detected? A person in view is seen with a chance that falls with distance: about 98% close up, about 50% at the edge of the range.",
+    "What is it? A detection is labelled person or debris, or “unknown object” when the camera couldn't tell. Unknown gets likelier with distance, dust, rain and darkness, and three times in four with a broken camera.",
+    "Noise: positions are slightly off, confidence drops with distance, and now and then a false detection of nothing appears (more in bad weather, less from the drone).",
+    "Fusing: detections from every machine and the drone merge into shared tracks. A track needs repeated sightings to be trusted and fades when nobody sees it. The fleet and the safety reflex act only on these tracks, never on where things really are.",
+  ],
+  eye: "The machine's-eye view (E) draws the simulated detections as boxes on a 3D picture from the machine's cab, coloured by how they compare with the truth: correct, misclassified, false positive, missed, or hidden.",
+  realWorld: "In a real retrofit, a trained detector running on the camera images would replace the “What is it?” step. The tracks, the shared map, the decisions and the safety reflex would stay as they are.",
+} as const;
+
 export const DRONE_JOBS: ReadonlyArray<[string, string]> = [
   [
     "Keeping the map fresh",
@@ -250,6 +264,18 @@ function eyesAndEars(): HTMLElement[] {
       "table.kit",
       h("thead", h("tr", h("th", "Machine"), h("th", "Carries"), h("th", "Reach"), h("th", "Why this way"))),
       h("tbody", ...kinds.map((k) => h("tr", h("td", h("span.lv-emoji", KIT[k].emoji), " ", KIT[k].name), h("td", KIT[k].carries), h("td.nowrap", reachOf(k)), h("td", KIT[k].why)))),
+    ),
+    h(
+      "div.callout",
+      h("h3", h("span.lv-emoji", "🤖"), "Is the image recognition real?"),
+      h("p", RECOGNITION.eli5),
+      h(
+        "details.lv-real",
+        h("summary", "How the simulated detector works"),
+        h("ol", ...RECOGNITION.steps.map((x) => h("li", x))),
+        h("p", RECOGNITION.eye),
+        h("p", RECOGNITION.realWorld),
+      ),
     ),
     h("h2", "Why is there a drone?"),
     h(
@@ -518,6 +544,10 @@ export const TECH_NOTES: ReadonlyArray<[string, string]> = [
   [
     "Sensor kit",
     `Each autonomous ground machine has a lidar (range and shape, works in the dark, can't classify), cameras (classify, need light) and a ${PROXIMITY_M} m proximity ring that feeds only the safety layer. Reach and field of view per kind: truck ${reachOf("truck")}, loader ${reachOf("loader")}, excavator ${reachOf("excavator")}, drone ${reachOf("drone")} with no occlusion and fewer ghosts. Detection probability falls with distance; far detections are more often unclassified. The drone patrols the active piles, ramps and dump spots, surveys zones on request and escorts machines with a failed sensor.`,
+  ],
+  [
+    "Simulated recognition",
+    "There is no computer vision model: detection is a statistical sensor model. Per scan, cells in range and field of view with line of sight (Bresenham over sight-blocking terrain; the drone skips it) are visible; a person in a visible cell is detected with p = 1.05 − 0.55·(d/range)², capped at 0.98; the class is drawn as person/debris or unknown with a probability rising with distance and weather noise (0.75 with a failed camera); positions get Gaussian noise (σ 0.15 cells) and confidence falls with distance; ghost detections appear at a small rate. Detections fuse into tracks by nearest neighbour within 1.6 cells. All randomness comes from the seeded generator, so runs replay exactly. A trained detector on rendered or real images would slot in at the classification step.",
   ],
   ["Degrading safely", "Dust, rain and darkness shorten sensor reach, and wet roads lengthen the stop zone, so machines slow to stop within what they can still see. Battery-electric trucks plan their charging around grid peaks: they top up before one, and during one work down to a smaller reserve. A machine with a failed lidar or camera drives in cautious mode to the workshop, with the drone flying ahead of it to watch the road: the drone's view goes on the shared map, and the safety layer reads that map. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."],
   ["Traffic that flows", "Machines keep right on two-lane roads and plan around the cells oncoming machines are about to use, so they pass without stopping. Trucks let the loader and the excavator go first instead of racing them up the one-lane ramp, and a ramp is claimed before a machine rolls into its mouth. npm run traffic measures it: head-on meetings went from 29 to 1 across six missions, and time machines stood waiting fell by two thirds."],
