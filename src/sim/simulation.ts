@@ -1272,7 +1272,10 @@ export class Simulation {
             return true;
           }
           job.departed = true;
-          if (job.heldSince !== undefined) this.log("traffic", `${m.id} sets off for ${pile.def.name}.`, m.id);
+          if (job.heldSince !== undefined) {
+            this.log("traffic", `${m.id} sets off for ${pile.def.name}.`, m.id);
+            m.thought = `On my way to ${pile.def.name}: the way is clear.`;
+          }
         }
         const r = this.drive(m, job.spot);
         if (r === "arrived") {

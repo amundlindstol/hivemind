@@ -1739,3 +1739,314 @@ table.grid td.wrap {
 .tools {
   flex-wrap: wrap;
 }
+
+/* ---------------------------------------------------------------- welcome, guide and tour */
+.welcome .card {
+  width: min(600px, 92%);
+}
+.welcome-steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin: 14px 0 16px;
+}
+.welcome-step {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+}
+.welcome-step p {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.welcome .row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.welcome a,
+.guide-modal a {
+  color: var(--accent);
+}
+.lv-emoji {
+  font-size: 20px;
+  line-height: 1;
+  flex: none;
+}
+
+.guide-modal {
+  position: fixed;
+  z-index: 60;
+}
+.guide-modal .card {
+  width: min(900px, 94%);
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+}
+.guide-modal h2 {
+  font-size: 16px;
+  margin: 22px 0 6px;
+}
+.guide-lede {
+  font-size: 15px;
+  color: var(--text) !important;
+}
+
+/* the decision ladder */
+.ladder {
+  display: grid;
+  grid-template-columns: 26px 1fr;
+  gap: 10px;
+  margin: 10px 0;
+}
+.ladder-axis {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: 10.5px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.ladder-axis span:not(.ladder-arrow) {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  white-space: nowrap;
+}
+.ladder-arrow {
+  flex: 1;
+  width: 2px;
+  margin: 8px 0;
+  background: linear-gradient(var(--blue), var(--red));
+  position: relative;
+}
+.ladder-arrow::after {
+  content: "";
+  position: absolute;
+  bottom: -2px;
+  left: -4px;
+  border: 5px solid transparent;
+  border-top-color: var(--red);
+  transform: translateY(5px);
+}
+.ladder-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lv {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--lv, var(--accent));
+  border-radius: var(--radius);
+  padding: 10px 12px;
+}
+.lv-you { --lv: var(--accent); }
+.lv-planner { --lv: var(--violet); }
+.lv-hive { --lv: var(--green); }
+.lv-quick { --lv: var(--blue); }
+.lv-safety { --lv: var(--red); }
+.lv-head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.lv-tech {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.lv p {
+  margin: 6px 0 4px;
+  color: #c4cad3;
+}
+.lv-live {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--lv, var(--accent));
+}
+.lv-live::before {
+  content: "● right now: ";
+  color: var(--muted);
+}
+.lv-real summary,
+.tech-notes summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+.lv-real p {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+/* compact: one row, for the How it works tab */
+.ladder.compact {
+  grid-template-columns: 1fr;
+}
+.ladder.compact .ladder-axis {
+  flex-direction: row;
+}
+.ladder.compact .ladder-axis span:not(.ladder-arrow) {
+  writing-mode: initial;
+  transform: none;
+}
+.ladder.compact .ladder-arrow {
+  height: 2px;
+  width: auto;
+  margin: 0 8px;
+  background: linear-gradient(90deg, var(--blue), var(--red));
+}
+.ladder.compact .ladder-arrow::after {
+  bottom: auto;
+  left: auto;
+  right: -2px;
+  top: -4px;
+  border-top-color: transparent;
+  border-left-color: var(--red);
+  transform: translateX(5px);
+}
+.ladder.compact .ladder-steps {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.ladder.compact .lv p {
+  font-size: 12.5px;
+}
+
+.ideas {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+.idea {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+}
+.idea h3 {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 14px;
+  margin: 0 0 4px;
+}
+.idea p {
+  color: #c4cad3;
+  margin: 4px 0;
+}
+.glossary {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 6px 18px;
+}
+.glossary h4 {
+  margin: 6px 0;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.glossary dl {
+  margin: 0;
+}
+.glossary dt {
+  font-weight: 600;
+  font-size: 12.5px;
+}
+.glossary dd {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  color: #c4cad3;
+}
+.tech-notes {
+  margin-top: 18px;
+}
+.tech-notes p {
+  max-width: 880px;
+  color: #c4cad3;
+}
+.about-head {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.about-head p {
+  margin: 0;
+}
+
+/* the dashboard tour */
+.tour-shade {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+}
+.tour-spot {
+  position: fixed;
+  z-index: 71;
+  border-radius: 10px;
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 0 9999px rgba(8, 10, 14, 0.66);
+  pointer-events: none;
+  transition: all 0.25s ease;
+}
+.tour-pop {
+  position: fixed;
+  z-index: 72;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  box-shadow: 0 16px 50px rgba(0, 0, 0, 0.55);
+  transition: left 0.25s ease, top 0.25s ease;
+}
+.tour-pop h3 {
+  margin: 2px 0 6px;
+  font-size: 16px;
+}
+.tour-pop p {
+  margin: 0 0 12px;
+  color: #c4cad3;
+}
+.tour-pop .row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.tour-pop .spacer {
+  flex: 1;
+}
+.tour-count {
+  font-size: 11px;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+
+@media (max-width: 760px) {
+  .welcome-steps {
+    grid-template-columns: 1fr;
+  }
+  .ladder.compact .ladder-steps {
+    grid-template-columns: 1fr;
+  }
+}
+.ladder.compact .lv {
+  padding: 8px 10px;
+}
+.ladder.compact .lv-head {
+  gap: 6px;
+}
+.ladder.compact .lv-emoji {
+  font-size: 16px;
+}
+.ladder.compact .lv-tech {
+  display: none;
+}
+.ladder.compact .lv-live::before {
+  content: "● ";
+}

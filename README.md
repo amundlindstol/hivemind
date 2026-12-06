@@ -49,7 +49,10 @@ npm install
 npm run dev          # web on :5173, API on :8787
 ```
 
-Open http://localhost:5173 and press **Watch the showcase**, or pick a preset prompt.
+Open http://localhost:5173. A first visit shows a short welcome: take the one-minute
+tour of the dashboard, watch the showcase, or start playing. **❓ Guide** (key `?`)
+explains how the simulation works in plain words, level by level, from your request
+down to the safety reflex; the technical notes are folded underneath.
 
 Without any keys everything works offline: the planner is a deterministic parser and
 decisions come from the rule engine. To use real models, copy `.env.example` to
@@ -291,6 +294,7 @@ src/ai/          planner schema, validator, offline parser, prompts, decision en
 server/          API proxy (Claude, Jev), rate limiting, static hosting
 src/render/      Three.js scene, procedural machine models, terrain
 src/ui/          console UI
+  guide.ts         welcome, dashboard tour and the plain-language guide (keep it current)
 scripts/         headless runs, fuzzing, showcase debugging
 tests/           vitest: determinism, safety, recovery, planning, validation, server
 ```

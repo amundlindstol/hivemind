@@ -35,6 +35,7 @@ import { productivity, TIME_GROUPS } from "../sim/productivity";
 import { describeTask, HYD_FAIL, HYD_PULL, HYD_WATCH, jobTaskId, Simulation } from "../sim/simulation";
 import { DT, TICK_HZ, type DecisionKind, type DecisionRequest, type EventKind, type Machine, type SimEvent, type TimedCommand, type BlackBoxEntry, type BlackBoxKind } from "../sim/types";
 import { clear, fmtTime, h, renderIf } from "./dom";
+import { type LiveUpdate, renderAboutTab, renderGuide, Tour } from "./guide";
 import { runForecasts } from "./forecastPool";
 import { Timeline } from "./timeline";
 
@@ -341,12 +342,14 @@ export class App {
       h("div.brand", h("div.hex"), "HIVEMIND", h("small", "autonomous site ops · demo")),
       el.modeBadge,
       h("div.spacer"),
-      h("div.group", h("label", "Planner"), el.plannerSeg),
-      h("div.group", h("label", "Decisions"), el.engineSeg),
+      h("div.group", { "data-tour": "brains" }, h("label", "Planner"), el.plannerSeg),
+      h("div.group", { "data-tour": "brains" }, h("label", "Decisions"), el.engineSeg),
       el.healthNote,
-      h("div.group", el.pauseBtn, el.speedSeg, el.skipBtn, el.clock),
+      h("div.group", { "data-tour": "time" }, el.pauseBtn, el.speedSeg, el.skipBtn, el.clock),
       h(
         "div.group",
+        { "data-tour": "extras" },
+        h("button.btn.small", { title: "How it works, explained simply, and a tour of the dashboard (key ?)", on: { click: () => this.openGuide() } }, "❓ Guide"),
         h("button.btn.small", { title: "Scripted tour with captions", on: { click: () => this.startShowcase() } }, "▶ Showcase"),
         h("button.btn.small", { title: "Try to break the fleet with a sabotage budget", on: { click: () => this.startChallenge() } }, "🎯 Challenge"),
         this.sitePicker(),
@@ -370,18 +373,20 @@ export class App {
       "aside.panel.left",
       h(
         "div.section",
+        { "data-tour": "mission" },
         h("h3", "Mission", h("span.right-note.muted.small", "System 2 · slow, deliberate")),
         el.prompt,
         h("div.row", { style: { marginTop: "8px" } }, el.sendBtn, el.compareBtn, ),
         el.forecast,
         chips,
       ),
-      h("div.section", h("h3", "Planner trace"), el.plannerNote, el.trace),
-      h("div.section", h("h3", "Tasks"), el.missionTitle, el.tasks),
+      h("div.section", { "data-tour": "trace" }, h("h3", "Planner trace"), el.plannerNote, el.trace),
+      h("div.section", { "data-tour": "tasks" }, h("h3", "Tasks"), el.missionTitle, el.tasks),
     );
 
     const right = h(
       "aside.panel.right",
+      { "data-tour": "fleet" },
       h("div.section", h("h3", "Fleet", h("span.right-note.muted.small", "System 1 · fast, typed")), h("div.small.muted", "Each machine's current reasoning. Click to inspect and follow.")),
       el.fleet,
     );
@@ -503,11 +508,18 @@ export class App {
       el.tabs.append(b);
     }
     const bottom = h("section.bottom", this.timeline.el, el.tabs, el.tabBody);
+    this.timeline.el.dataset.tour = "timeline";
+    el.tabs.dataset.tour = "tabs";
+    el.view.dataset.tour = "map";
+    el.toolBtns.dataset.tour = "tools";
+    el.layers.dataset.tour = "layers";
+    el.hud.dataset.tour = "hud";
 
     el.root.append(top, left, el.view, right, bottom);
     if (!localStorage.getItem("hivemind.introSeen")) el.view.append(this.buildIntro());
   }
 
+  /** First visit: a short welcome in plain words, and three ways in. */
   private buildIntro(): HTMLElement {
     const close = () => {
       localStorage.setItem("hivemind.introSeen", "1");
@@ -518,27 +530,71 @@ export class App {
       if (e.key === "Escape") close();
     };
     window.addEventListener("keydown", onKey);
+    const step = (emoji: string, title: string, text: string) => h("div.welcome-step", h("span.lv-emoji", emoji), h("div", h("b", title), h("p", text)));
     const intro = h(
-      "div.intro",
+      "div.intro.welcome",
       h(
         "div.card",
-        h("h1", "An autonomous quarry, live."),
-        h("p", "Eight machines (haulers, loaders, an excavator and a survey drone) share one site, one map and one goal. You give the goal; they work out the rest."),
+        h("h1", "Welcome to Hivemind"),
+        h("p", "A quarry where eight machines work by themselves. You're the boss: say what you want, and watch them sort out the rest."),
         h(
-          "ol",
-          h("li", h("b", "System 2 (slow): "), "an LLM turns your request into a typed task graph. A validator rejects bad plans and the LLM repairs them."),
-          h("li", h("b", "The hive: "), "deterministic code allocates work by auction, plans paths and manages traffic. No AI in the control loop."),
-          h("li", h("b", "System 1 (fast): "), "when a machine hits an ambiguous situation, a fast typed decision engine answers with a confidence. Low confidence goes to you, the remote operator."),
-          h("li", h("b", "Safety: "), "machines only know what their sensors (or the drone) have seen. Press E on a selected machine to see through its eyes. A deterministic safety layer always overrides."),
+          "div.welcome-steps",
+          step("🗣", "You ask", "“Haul 120 t of gravel to the crusher.”"),
+          step("🐝", "They share the work", "Who goes, which road, who waits."),
+          step("🛑", "They stay safe", "A person in the way? Everyone stops."),
         ),
         h(
           "div.row",
-          h("button.btn.primary", { on: { click: () => (close(), this.startShowcase()) } }, "▶ Watch the showcase (5 min)"),
-          h("button.btn", { on: { click: close } }, "Take control"),
+          h("button.btn.primary", { on: { click: () => (close(), this.startTour()) } }, "🧭 Show me around (1 min)"),
+          h("button.btn", { on: { click: () => (close(), this.startShowcase()) } }, "▶ Watch the showcase (5 min)"),
+          h("button.btn", { on: { click: close } }, "Just let me play"),
         ),
+        h("p.small.muted", "New to autonomous machines? ", h("a", { href: "#", on: { click: (e: Event) => (e.preventDefault(), close(), this.openGuide()) } }, "How it works, explained simply"), ". You can open it any time with ❓ Guide."),
       ),
     );
     return intro;
+  }
+
+  private tour: Tour | null = null;
+  /** Live "right now" lines in the guide and the How it works tab. */
+  private guideLive: LiveUpdate[] = [];
+  private guideLiveAt = -1;
+
+  private startTour(): void {
+    this.tour?.end();
+    for (const c of document.querySelectorAll(".guide-modal")) c.remove();
+    this.tour = new Tour(document, () => (this.tour = null));
+    this.tour.start();
+  }
+
+  private openGuide(): void {
+    for (const c of document.querySelectorAll(".guide-modal")) c.remove();
+    const close = () => {
+      card.remove();
+      window.removeEventListener("keydown", onKey, true);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") (e.stopImmediatePropagation(), close());
+    };
+    window.addEventListener("keydown", onKey, true);
+    const card = h(
+      "div.intro.guide-modal",
+      { on: { click: (e: Event) => e.target === card && close() } },
+      h(
+        "div.card",
+        h("div.report-head", h("h1", "How Hivemind works, explained simply"), h("button.btn.small", { on: { click: close } }, "Close")),
+        ...renderGuide(this.sim, this.guideLive, { tour: () => (close(), this.startTour()), showcase: () => (close(), this.startShowcase()) }),
+      ),
+    );
+    document.body.append(card);
+  }
+
+  /** Refresh the live lines about once a simulated second, and forget those no longer on screen. */
+  private refreshGuideLive(): void {
+    const at = Math.floor(this.sim.tick / 10);
+    if (at === this.guideLiveAt || !this.guideLive.length) return;
+    this.guideLiveAt = at;
+    this.guideLive = this.guideLive.filter((u) => u());
   }
 
   // -------------------------------------------------------------- controls
@@ -1178,6 +1234,7 @@ export class App {
       else if (e.key === "v") this.toggleElectric();
       else if (e.key === "y" && this.view.selected) this.askWhy(this.view.selected);
       else if (e.key === "n") this.skip(60);
+      else if (e.key === "?") this.openGuide();
     });
   }
 
@@ -2530,8 +2587,11 @@ export class App {
       // Re-render about once a sim second; the numbers move slowly.
       renderIf(body, `prod:${Math.floor(this.sim.tick / 10)}:${this.sim.mission?.id}`, () => this.renderProductivity());
     } else {
-      renderIf(body, "about", () => [this.renderAbout()]);
+      renderIf(body, "about", () => {
+        return [renderAboutTab(this.sim, this.guideLive, { tour: () => this.startTour(), showcase: () => this.startShowcase(), guide: () => this.openGuide() })];
+      });
     }
+    this.refreshGuideLive();
   }
 
   // ---------------------------------------------------------- business case
@@ -2861,31 +2921,6 @@ export class App {
         buttons.length ? h("div.actions", ...buttons) : h("p.small.muted", "Claude and Jev can be scored here when the server has their API keys."),
       ),
       canvas,
-    );
-  }
-
-  private renderAbout(): HTMLElement {
-    return h(
-      "div.about",
-      h("p", h("b", "Why this demo: "), "real autonomous fleets need more than a clever model. They need typed interfaces between AI and machines, deterministic safety, traffic management, honest perception and a human in the loop when the system is unsure. This is a small, end-to-end version of that stack."),
-      h("p", h("b", "Two speeds of thinking. "), "The mission planner (System 2) is an LLM that outputs a typed task graph via structured outputs. A strict schema plus a semantic validator (routes, capacities, materials, dependencies) rejects bad plans and feeds the errors back for repair. Per-machine decisions (System 1) are small typed questions answered by a rule engine, Claude, or a dedicated decision model like Jev, each with a confidence. Below a threshold the question goes to a remote operator."),
-      h("p", h("b", "No AI in the control loop. "), "Work is allocated by a contract-net auction, paths by A* on the fleet's shared map, traffic by cell reservations and one-lane corridor locks with deadlock breaking. A deterministic safety layer stops machines near perceived people and always overrides."),
-      h("p", h("b", "Honest perception. "), "Machines never read ground truth for dynamic things. Sensors have range, field of view, occlusion, noise, misclassification and ghosts; detections from every machine (and the drone) are fused into shared tracks. The machine's-eye view (E) shows one machine's raw detections next to the truth; the fleet's-belief view (B) shows the whole map as the fleet knows it."),
-      h("p", h("b", "Degrading safely. "), "Dust, rain and darkness shorten sensor reach, and wet roads lengthen the stop zone, so machines slow to stop within what they can still see. Battery-electric trucks plan their charging around grid peaks: they top up before one, and during one work down to a smaller reserve. A machine with a failed lidar or camera drives in cautious mode to the workshop, with the drone flying ahead of it to watch the road: the drone's view goes on the shared map, and the safety layer reads that map. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."),
-      h("p", h("b", "Traffic that flows. "), "Machines keep right on two-lane roads and plan around the cells oncoming machines are about to use, so they pass without stopping. Trucks let the loader and the excavator go first instead of racing them up the one-lane ramp, and a ramp is claimed before a machine rolls into its mouth. npm run traffic measures it: head-on meetings went from 29 to 1 across six missions, and time machines stood waiting fell by two thirds."),
-      h("p", h("b", "Drawing on the map. "), "No-go zones, speed limits, new roads and machines sent to a spot are commands like any other: recorded, replayed, and part of a shared link. A drawn road through rock becomes a dig job; a held machine is out of the auction until released, and the tasks that miss it say so."),
-      h("p", h("b", "Business case. "), "The same work costed two ways: autonomous, as measured in this run (one remote operator, the kit per machine-hour), and manned (a driver per machine, with part of the shift lost to breaks and changeovers). Fuel is estimated from each machine's time working, driving and idling. Every assumption is editable on the tab."),
-      h("p", h("b", "Black box. "), "Every emergency stop, incident and near miss saves a snapshot of what that machine knew and did, including people within sensor range that no sensor had picked up. A clip rewinds the run to 15 s before and replays it through the machine's eye; since the snapshot is part of the deterministic state, the replay reaches the same entry."),
-      h("p", h("b", "Rounded turns. "), "Machines drive cell centre to cell centre, which is what safety, reservations and replays use. On screen, each corner of a path is drawn as a short curve and the machine points along it, so turns look like a vehicle's, not a pivot; the drawn position is never more than about a quarter of a cell from the simulated one."),
-      h("p", h("b", "Two sites. "), "The site picker switches between the quarry and an open-cut mine with two one-lane ramps. Only the site definition differs (layout, ramps, landmarks, presets and the planner's site facts); the fleet, traffic, safety and AI code is the same. Recordings and share links carry the site."),
-      h("p", h("b", "Shift report. "), "The report is built from numbered facts the simulation logged. Every sentence cites its facts. Claude may write it, but a check removes any sentence that cites nothing or states a number its cited facts don't contain, so it can word things, not invent them. Ask the log works the same way for any question about the run, and its citations rewind the timeline to the moment they describe."),
-      h("p", h("b", "Learning from the operator. "), "Every hand-over pairs the engine's answer with the operator's. Where the operator kept agreeing, the Decisions tab suggests a lower hand-over threshold for that kind of decision and how many calls it would have saved; applying it is a recorded command. Decisions about people are never relaxed this way."),
-      h("p", h("b", "Fuel and maintenance. "), "Machines burn fuel and run warm. Below a reserve plus one typical job a machine takes no new work and refuels. A hydraulic fault shows as a rising oil temperature: from 85 °C no new work, at 95 °C it is pulled off work with a predicted time to failure and sent to the workshop. Left alone, it fails at 110 °C."),
-      h("p", h("b", "Blasting. "), "A declared blast puts up an exclusion zone the planner treats as a hard no-go. Machines inside drop work that keeps them there and drive out; work behind the barrier waits off the ramp. The shot fires after the countdown only if no machine or person is inside, and it is held (then postponed after 3 minutes) otherwise. The all-clear comes 15 s after the shot."),
-      h("p", h("b", "Manned machines. "), "The water truck (key m) is driven by a person. The controller knows only its GPS position, not its intent, so autonomous machines won't take a cell it is about to enter, brake when it heads their way and back off to their own cell to let it pass. Take control of any ground machine to drive it yourself: its job goes back to the auction and the fleet treats it the same way. A driver assist still stops you before a person, a machine or a bank."),
-      h("p", h("b", "Explainable. "), "Why? (Y) answers from facts read off a machine's typed state (its job, who holds the cell it waits for, safety tracks, link, weather, last decision) and cites them. An LLM can phrase the answer, but only from those facts."),
-      h("p", h("b", "Forking the future. "), "A run is a pure function of its seed and timed commands, so any moment can be rebuilt and played forward. 🔮 Compare options forks the site and plays each plan variant to the end in parallel workers before anything moves; the timeline rewinds to any moment and replays it exactly until you change something. The challenge scores your sabotage against the undisturbed run, forecast the same way."),
-      h("p", h("b", "Deterministic and replayable. "), "The simulation is a pure function of (seed, timed commands). Plans and decisions enter as commands, so every run can be exported and replayed exactly without calling a model again."),
     );
   }
 }
