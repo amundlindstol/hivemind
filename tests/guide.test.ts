@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { LEVELS, SCREEN, TOUR } from "../src/ui/guide";
+import { SPECS } from "../src/sim/fleet";
+import { KIT, LEVELS, SCREEN, TOUR } from "../src/ui/guide";
 import { Simulation } from "../src/sim/simulation";
 
 // The plain-language guide must keep up with the app: every toolbar tool, tab and layer
@@ -29,5 +30,9 @@ describe("the guide", () => {
   it("has a live line for every decision level", () => {
     const sim = new Simulation({ seed: 1 });
     for (const l of LEVELS) expect(l.live(sim).length).toBeGreaterThan(0);
+  });
+
+  it("says what every kind of machine carries", () => {
+    expect(Object.keys(SPECS).filter((k) => !(k in KIT))).toEqual([]);
   });
 });

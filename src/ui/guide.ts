@@ -7,7 +7,11 @@
  * or changes how it behaves, update the matching entry here (tests/guide.test.ts fails
  * when a toolbar tool, a tab or a layer has no entry in SCREEN).
  */
+import { SPECS } from "../sim/fleet";
+import { CELL_METERS } from "../sim/grid";
+import { PROXIMITY_RANGE } from "../sim/perception";
 import type { Simulation } from "../sim/simulation";
+import type { MachineKind } from "../sim/types";
 import { h } from "./dom";
 
 // ------------------------------------------------------------ decision ladder
@@ -137,6 +141,124 @@ export const IDEAS: readonly Idea[] = [
     real: "Why? (Y), Ask and the shift report cite numbered facts from the event log and the machines' typed state. A check removes any sentence that cites nothing or states a number its facts don't contain.",
   },
 ];
+
+// ------------------------------------------------------------ eyes and ears
+
+export interface Sense {
+  emoji: string;
+  name: string;
+  eli5: string;
+  real: string;
+}
+
+const PROXIMITY_M = Math.round(PROXIMITY_RANGE * CELL_METERS);
+
+/** The kinds of sensor on the machines. */
+export const SENSES: readonly Sense[] = [
+  {
+    emoji: "📡",
+    name: "Lidar",
+    eli5: "Sends out invisible laser flashes and times how long the echoes take, a bit like a bat. It knows exactly how far away things are and what shape they have, in the dark too. But to a lidar, a person and a post are both just a shape.",
+    real: "Gives the range and outline of everything in view. Rain scatters it. If it fails, the machine sees only with its cameras, at half its usual reach.",
+  },
+  {
+    emoji: "📷",
+    name: "Cameras",
+    eli5: "See like your eyes do: they can tell a person from a rock. But like your eyes, they need light. At night they lose most of their reach, even with the headlights on.",
+    real: "Classify what the lidar finds. Far away, more things stay “unknown object”. An unknown object near a machine's path becomes a quick choice: wait, go around or ask. With a failed camera, three quarters of what a machine sees stays unknown, so it slows down for each one as if it might be a person, until the drone comes to watch for it.",
+  },
+  {
+    emoji: "🔔",
+    name: "Proximity ring",
+    eli5: `Short-range sensors all the way round, like a car's parking beeps. They reach about ${PROXIMITY_M} m and can't say what is there, only that something is close. So a machine never drives off with someone standing in its blind spot.`,
+    real: `A ${PROXIMITY_M} m, 360° radar or ultrasonic ring on every autonomous ground machine. It doesn't add to the shared map; it goes straight to the safety reflex, which stops the machine.`,
+  },
+  {
+    emoji: "🛰",
+    name: "Position and radio",
+    eli5: "Every machine knows where it is, like the map on a phone, and talks to the site's control room by radio. That's how it gets its jobs and shares what it sees. No radio, no new orders: it finishes the step it is on and stops.",
+    real: "Positions are exact in the simulation. The radio link can be cut with the 📡 tool. The manned water truck sends only its position, so the fleet knows where it is but not where it's going.",
+  },
+];
+
+/** What each kind of machine carries, and why its sensors are laid out the way they are. */
+export const KIT: Record<MachineKind, { emoji: string; name: string; carries: string; why: string }> = {
+  truck: {
+    emoji: "🚛",
+    name: "Haul truck",
+    carries: "Lidar and cameras looking ahead, and a proximity ring",
+    why: "It mostly drives forwards, and fast. It sees the farthest of the ground machines because it is the fastest and needs the most room to stop.",
+  },
+  loader: {
+    emoji: "🚜",
+    name: "Wheel loader",
+    carries: "Lidar and cameras with a wide view, and a proximity ring",
+    why: "It shuttles back and forth between the pile and the truck, so it needs to see to the sides too.",
+  },
+  excavator: {
+    emoji: "🏗",
+    name: "Excavator",
+    carries: "Lidar and cameras all the way round, and a proximity ring",
+    why: "Its body swings round while it digs, so anything could be on any side.",
+  },
+  drone: {
+    emoji: "🛸",
+    name: "Survey drone",
+    carries: "Cameras looking straight down",
+    why: "From above, no rock pile can hide anything, and it sees the farthest. Dust bothers it less than the ground machines; rain bothers it more.",
+  },
+  water: {
+    emoji: "🚚",
+    name: "Water truck (manned)",
+    carries: "A driver, and a position beacon",
+    why: "A person drives it, so it has no fleet sensors. The fleet knows where it is but has to guess where it's going, and keeps out of its way.",
+  },
+};
+
+function reachOf(kind: MachineKind): string {
+  const s = SPECS[kind];
+  if (!s.sensorRange) return "—";
+  const deg = Math.round((s.sensorFov * 180) / Math.PI);
+  return `sees ${s.sensorRange * CELL_METERS} m · ${deg >= 359 ? "all round" : `${deg}° wide`}`;
+}
+
+export const DRONE_JOBS: ReadonlyArray<[string, string]> = [
+  [
+    "Keeping the map fresh",
+    "Ground machines only see where they are pointed, and rock piles block their view. A rockfall or a person on a road nobody has driven for a while would go unnoticed. So the drone flies a loop over the piles, the ramps and the dump spots in use, and the shared map stays up to date. The freshness layer shows how long since each spot was last seen.",
+  ],
+  [
+    "Surveying",
+    "When a mission asks for it (“survey the pit”), the drone flies back and forth over the area like a lawnmower, so the whole area is seen before the trucks go in.",
+  ],
+  [
+    "Being someone's eyes",
+    "When a machine's lidar or camera breaks, the drone flies just ahead of it all the way to the workshop. What the drone sees goes on the shared map, and the broken machine's safety reflex reads that map.",
+  ],
+];
+
+function eyesAndEars(): HTMLElement[] {
+  const kinds = Object.keys(KIT) as MachineKind[];
+  return [
+    h("h2", "Eyes and ears: what the machines carry"),
+    h(
+      "p.muted",
+      "The machines never peek at the real world: they only know what their sensors pick up. Each sensor is good at one thing and bad at another, so every autonomous machine carries more than one.",
+    ),
+    h("div.ideas.four", ...SENSES.map((x) => h("div.idea", h("h3", h("span.lv-emoji", x.emoji), x.name), h("p", x.eli5), h("details.lv-real", h("summary", "The real thing"), h("p", x.real))))),
+    h(
+      "table.kit",
+      h("thead", h("tr", h("th", "Machine"), h("th", "Carries"), h("th", "Reach"), h("th", "Why this way"))),
+      h("tbody", ...kinds.map((k) => h("tr", h("td", h("span.lv-emoji", KIT[k].emoji), " ", KIT[k].name), h("td", KIT[k].carries), h("td.nowrap", reachOf(k)), h("td", KIT[k].why)))),
+    ),
+    h("h2", "Why is there a drone?"),
+    h(
+      "p.muted",
+      "The drone carries nothing and never stops anyone. It's there to see. Everything it sees goes on the shared map that every machine and the safety reflex read. It has three jobs:",
+    ),
+    h("div.ideas", ...DRONE_JOBS.map(([t, p], i) => h("div.idea", h("h3", h("span.lv-emoji", ["🗺", "🌾", "👀"][i]!), t), h("p", p)))),
+  ];
+}
 
 // ------------------------------------------------------------ what's on the screen
 
@@ -393,6 +515,10 @@ export const TECH_NOTES: ReadonlyArray<[string, string]> = [
   ["Two speeds of thinking", "The mission planner (System 2) is an LLM that outputs a typed task graph via structured outputs. A strict schema plus a semantic validator (routes, capacities, materials, dependencies) rejects bad plans and feeds the errors back for repair. Per-machine decisions (System 1) are small typed questions answered by a rule engine, Claude, or a dedicated decision model like Jev, each with a confidence. Below a threshold the question goes to a remote operator."],
   ["No AI in the control loop", "Work is allocated by a contract-net auction, paths by A* on the fleet's shared map, traffic by cell reservations and one-lane corridor locks with deadlock breaking. A deterministic safety layer stops machines near perceived people and always overrides."],
   ["Honest perception", "Machines never read ground truth for dynamic things. Sensors have range, field of view, occlusion, noise, misclassification and ghosts; detections from every machine (and the drone) are fused into shared tracks. The machine's-eye view (E) shows one machine's raw detections next to the truth; the fleet's-belief view (B) shows the whole map as the fleet knows it."],
+  [
+    "Sensor kit",
+    `Each autonomous ground machine has a lidar (range and shape, works in the dark, can't classify), cameras (classify, need light) and a ${PROXIMITY_M} m proximity ring that feeds only the safety layer. Reach and field of view per kind: truck ${reachOf("truck")}, loader ${reachOf("loader")}, excavator ${reachOf("excavator")}, drone ${reachOf("drone")} with no occlusion and fewer ghosts. Detection probability falls with distance; far detections are more often unclassified. The drone patrols the active piles, ramps and dump spots, surveys zones on request and escorts machines with a failed sensor.`,
+  ],
   ["Degrading safely", "Dust, rain and darkness shorten sensor reach, and wet roads lengthen the stop zone, so machines slow to stop within what they can still see. Battery-electric trucks plan their charging around grid peaks: they top up before one, and during one work down to a smaller reserve. A machine with a failed lidar or camera drives in cautious mode to the workshop, with the drone flying ahead of it to watch the road: the drone's view goes on the shared map, and the safety layer reads that map. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."],
   ["Traffic that flows", "Machines keep right on two-lane roads and plan around the cells oncoming machines are about to use, so they pass without stopping. Trucks let the loader and the excavator go first instead of racing them up the one-lane ramp, and a ramp is claimed before a machine rolls into its mouth. npm run traffic measures it: head-on meetings went from 29 to 1 across six missions, and time machines stood waiting fell by two thirds."],
   ["Drawing on the map", "No-go zones, speed limits, new roads and machines sent to a spot are commands like any other: recorded, replayed, and part of a shared link. A drawn road through rock becomes a dig job; a held machine is out of the auction until released, and the tasks that miss it say so."],
@@ -449,6 +575,7 @@ export function renderGuide(sim: Simulation, updates: LiveUpdate[], act: GuideAc
       "Nobody in the fleet decides everything. Each decision is made by the slowest level that has time for it and the fastest level that needs it. Problems a level can't solve go up: a machine that isn't sure asks you. Safety goes down: the reflex at the bottom beats everything above it.",
     ),
     renderLadder(sim, updates),
+    ...eyesAndEars(),
     h("h2", "The big ideas"),
     h(
       "div.ideas",

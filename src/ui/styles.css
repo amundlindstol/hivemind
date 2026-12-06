@@ -2169,3 +2169,46 @@ table.grid td.wrap {
     font-size: 0;
   }
 }
+table.kit {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 12px;
+  font-size: 12.5px;
+}
+table.kit th {
+  text-align: left;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+table.kit td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  color: #c4cad3;
+}
+table.kit td:first-child {
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+table.kit td.nowrap {
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+@media (max-width: 760px) {
+  table.kit td:nth-child(2) {
+    display: none;
+  }
+  table.kit th:nth-child(2) {
+    display: none;
+  }
+}
+.ideas.four {
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+}
