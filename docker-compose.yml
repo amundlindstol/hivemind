@@ -1,0 +1,58 @@
+# Hivemind on a home server (made for Unraid's Compose Manager; works with any Docker host).
+#
+# 1. Put this file and a .env next to it (copy .env.example; every setting is optional
+#    except GHCR_USER/GHCR_TOKEN while the GitHub repository is private).
+# 2. docker compose up -d   (on Unraid: Compose Up)
+# 3. Open http://<server>:8787
+#
+# Updates: every push to the default branch that passes CI is built into
+# ghcr.io/amundlindstol/hivemind:latest. The watchtower service checks for a new image
+# every 5 minutes and restarts hivemind on it. It only touches the containers in this
+# file (scope "hivemind"), not the rest of the server.
+
+services:
+  hivemind:
+    image: ghcr.io/amundlindstol/hivemind:${HIVEMIND_TAG:-latest}
+    container_name: hivemind
+    restart: unless-stopped
+    ports:
+      - "${HIVEMIND_PORT:-8787}:8787"
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
+      PLANNER_MODEL: ${PLANNER_MODEL:-claude-haiku-5-5}
+      RATE_LIMIT_PER_HOUR: ${RATE_LIMIT_PER_HOUR:-60}
+      DAILY_CALL_CAP: ${DAILY_CALL_CAP:-1500}
+      TRUST_PROXY: ${TRUST_PROXY:-0}
+      TZ: ${TZ:-Etc/UTC}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:8787/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    labels:
+      com.centurylinklabs.watchtower.enable: "true"
+      com.centurylinklabs.watchtower.scope: hivemind
+      # Unraid's Docker page: the WebUI link.
+      net.unraid.docker.webui: http://[IP]:[PORT:8787]/
+
+  watchtower:
+    # The maintained fork: containrrr/watchtower is archived and fails on Docker 29.
+    image: nickfedor/watchtower:latest
+    container_name: hivemind-watchtower
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      WATCHTOWER_LABEL_ENABLE: "true"
+      WATCHTOWER_SCOPE: hivemind
+      WATCHTOWER_POLL_INTERVAL: ${WATCHTOWER_POLL_INTERVAL:-300}
+      WATCHTOWER_CLEANUP: "true"
+      WATCHTOWER_INCLUDE_RESTARTING: "true"
+      # A GitHub token that can read packages, while the repository (and so the image) is private.
+      REPO_USER: ${GHCR_USER:-}
+      REPO_PASS: ${GHCR_TOKEN:-}
+      TZ: ${TZ:-Etc/UTC}
+    labels:
+      com.centurylinklabs.watchtower.scope: hivemind

@@ -75,6 +75,27 @@ docker build -t hivemind .
 docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8787
 ```
 
+### On a home server (Unraid), updating itself
+
+Every push to the default branch that passes CI is built into
+`ghcr.io/amundlindstol/hivemind:latest` (workflow `Docker image`).
+`docker-compose.yml` runs that image plus a Watchtower that checks for a new one
+every 5 minutes and restarts Hivemind on it. It touches nothing else on the server.
+
+1. On Unraid, install the **Docker Compose Manager** plugin (Apps tab), then
+   Docker → Compose → Add New Stack, named `hivemind`.
+2. Paste `docker-compose.yml` as the stack's compose file, and fill its `.env`
+   from `.env.example` (the API keys are optional).
+3. While the GitHub repository is private, its image is too. Create a classic token at
+   GitHub → Settings → Developer settings → Personal access tokens with only the
+   `read:packages` scope, and put your user name and the token in `GHCR_USER` and
+   `GHCR_TOKEN`. Pull once with it, in the Unraid terminal:
+   `docker login ghcr.io -u <user>` (paste the token as the password).
+4. Compose Up, and open `http://<server>:8787`.
+
+To stay on one version, set `HIVEMIND_TAG` to a commit SHA instead of `latest`.
+`docker logs hivemind-watchtower` shows each update.
+
 ### Things to try
 
 - **Sabotage by drag and drop:** drag 👷, 🪨, 🔧 or 📡 from the toolbar onto the map
