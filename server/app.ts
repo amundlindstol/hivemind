@@ -10,7 +10,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { gzipSync } from "node:zlib";
 import { PlanRequestSchema } from "../src/ai/brief";
-import { UpstreamError, askWithClaude, decideWithClaude, explainWithClaude, planWithClaude, reportWithClaude } from "./anthropic";
+import { UpstreamError, askWithClaude, checkAnthropicKey, decideWithClaude, explainWithClaude, planWithClaude, reportWithClaude } from "./anthropic";
 import { config } from "./config";
 import { decideWithJev } from "./jev";
 import { RateLimiter } from "./rateLimit";
@@ -62,27 +62,55 @@ function clientIp(req: IncomingMessage): string {
   return req.socket.remoteAddress ?? "unknown";
 }
 
+/**
+ * A key the browser sent with this request (a visitor's own, pasted for a demo), or "".
+ * Used for this one call and never stored or logged. Calls on a visitor's key skip the
+ * server's rate limit and daily cap: those protect the server's own key.
+ */
+function browserKey(req: IncomingMessage, header: "x-anthropic-key" | "x-typesafe-key"): string {
+  const v = req.headers[header];
+  const key = (Array.isArray(v) ? v[0] : v)?.trim() ?? "";
+  if (!key) return "";
+  if (key.length > 400 || !/^[\x21-\x7e]+$/.test(key)) throw new UpstreamError("That key doesn't look like an API key.", 400);
+  return key;
+}
+
 async function handleApi(req: IncomingMessage, res: ServerResponse, path: string, limiter: RateLimiter): Promise<void> {
   if (path === "/api/health" && req.method === "GET") {
     send(res, 200, {
       claude: !!config.anthropicKey,
       jev: !!config.typesafeKey,
+      // The browser may send its own keys (pasted for a demo, kept only in that tab).
+      ownKeys: true,
       plannerModel: config.plannerModel,
       decisionModel: config.decisionModel,
     });
     return;
   }
   if (req.method !== "POST") return send(res, 405, { error: "Method not allowed" });
+  const anthropicKey = browserKey(req, "x-anthropic-key");
+  const typesafeKey = browserKey(req, "x-typesafe-key");
+  const hasClaude = !!(anthropicKey || config.anthropicKey);
+  /** The server's limits apply to its own key only. */
+  const gateFor = (own: string) => (own ? ({ ok: true } as const) : limiter.check(clientIp(req)));
+
+  if (path === "/api/check-key") {
+    if (!anthropicKey) return send(res, 400, { error: "No key sent." });
+    const gate = limiter.check(clientIp(req)); // not an AI call, but don't let it be used to test keys at speed
+    if (!gate.ok) return send(res, 429, { error: gate.reason });
+    await checkAnthropicKey(anthropicKey);
+    return send(res, 200, { ok: true });
+  }
   // Questions to the log carry the whole run's facts.
   const body = await readJson(req, path === "/api/ask" ? 160_000 : 64_000);
 
   if (path === "/api/plan") {
     const parsed = PlanRequestSchema.safeParse(body);
     if (!parsed.success) return send(res, 400, { error: "Invalid plan request", issues: parsed.error.issues.slice(0, 5) });
-    if (!config.anthropicKey) return send(res, 503, { error: "No ANTHROPIC_API_KEY on the server; use the offline planner." });
-    const gate = limiter.check(clientIp(req));
+    if (!hasClaude) return send(res, 503, { error: "No ANTHROPIC_API_KEY on the server; use the offline planner." });
+    const gate = gateFor(anthropicKey);
     if (!gate.ok) return send(res, 429, { error: gate.reason });
-    const out = await planWithClaude(parsed.data);
+    const out = await planWithClaude(parsed.data, anthropicKey || undefined);
     return send(res, 200, out);
   }
 
@@ -90,39 +118,39 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
     const parsed = DecideRequestSchema.safeParse(body);
     if (!parsed.success) return send(res, 400, { error: "Invalid decision request", issues: parsed.error.issues.slice(0, 5) });
     const d = parsed.data;
-    if (d.provider === "claude" && !config.anthropicKey) return send(res, 503, { error: "Claude is not configured on the server." });
-    if (d.provider === "jev" && !config.typesafeKey) return send(res, 503, { error: "Jev is not configured on the server." });
-    const gate = limiter.check(clientIp(req));
+    if (d.provider === "claude" && !hasClaude) return send(res, 503, { error: "Claude is not configured on the server." });
+    if (d.provider === "jev" && !(typesafeKey || config.typesafeKey)) return send(res, 503, { error: "Jev is not configured on the server." });
+    const gate = gateFor(d.provider === "claude" ? anthropicKey : typesafeKey);
     if (!gate.ok) return send(res, 429, { error: gate.reason });
-    const out = d.provider === "claude" ? await decideWithClaude(d) : await decideWithJev(d);
+    const out = d.provider === "claude" ? await decideWithClaude(d, anthropicKey || undefined) : await decideWithJev(d, typesafeKey || undefined);
     return send(res, 200, out);
   }
 
   if (path === "/api/explain") {
     const parsed = ExplainRequestSchema.safeParse(body);
     if (!parsed.success) return send(res, 400, { error: "Invalid explain request", issues: parsed.error.issues.slice(0, 5) });
-    if (!config.anthropicKey) return send(res, 503, { error: "Claude is not configured on the server." });
-    const gate = limiter.check(clientIp(req));
+    if (!hasClaude) return send(res, 503, { error: "Claude is not configured on the server." });
+    const gate = gateFor(anthropicKey);
     if (!gate.ok) return send(res, 429, { error: gate.reason });
-    return send(res, 200, await explainWithClaude(parsed.data));
+    return send(res, 200, await explainWithClaude(parsed.data, anthropicKey || undefined));
   }
 
   if (path === "/api/report") {
     const parsed = ReportRequestSchema.safeParse(body);
     if (!parsed.success) return send(res, 400, { error: "Invalid report request", issues: parsed.error.issues.slice(0, 5) });
-    if (!config.anthropicKey) return send(res, 503, { error: "Claude is not configured on the server." });
-    const gate = limiter.check(clientIp(req));
+    if (!hasClaude) return send(res, 503, { error: "Claude is not configured on the server." });
+    const gate = gateFor(anthropicKey);
     if (!gate.ok) return send(res, 429, { error: gate.reason });
-    return send(res, 200, await reportWithClaude(parsed.data));
+    return send(res, 200, await reportWithClaude(parsed.data, anthropicKey || undefined));
   }
 
   if (path === "/api/ask") {
     const parsed = AskRequestSchema.safeParse(body);
     if (!parsed.success) return send(res, 400, { error: "Invalid question", issues: parsed.error.issues.slice(0, 5) });
-    if (!config.anthropicKey) return send(res, 503, { error: "Claude is not configured on the server." });
-    const gate = limiter.check(clientIp(req));
+    if (!hasClaude) return send(res, 503, { error: "Claude is not configured on the server." });
+    const gate = gateFor(anthropicKey);
     if (!gate.ok) return send(res, 429, { error: gate.reason });
-    return send(res, 200, await askWithClaude(parsed.data));
+    return send(res, 200, await askWithClaude(parsed.data, anthropicKey || undefined));
   }
 
   send(res, 404, { error: "Not found" });

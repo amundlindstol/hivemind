@@ -2239,3 +2239,54 @@ table.kit td.nowrap {
 .callout li {
   margin: 3px 0;
 }
+
+/* own API key, in the 🧠 menu */
+.key-panel {
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.key-panel .menu-label {
+  margin-top: 0;
+}
+.key-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.key-panel .row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.key-time {
+  flex: 1;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 6px;
+}
+.key-status {
+  margin-top: 6px;
+  color: var(--amber);
+  min-height: 0;
+}
+.key-status:empty {
+  display: none;
+}
+.key-on {
+  margin: 2px 0 8px;
+  font-size: 12.5px;
+}
+.key-warn {
+  color: var(--amber);
+}

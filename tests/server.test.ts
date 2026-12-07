@@ -62,3 +62,44 @@ describe("rate limiter", () => {
     expect(capped.ok).toBe(false);
   });
 });
+
+describe("keys pasted in the browser", () => {
+  // A stand-in for the Anthropic API that refuses every key, and remembers which key it saw.
+  let fake: Server;
+  const seen: string[] = [];
+  beforeAll(async () => {
+    fake = createServer((req, res) => {
+      seen.push(String(req.headers["x-api-key"] ?? req.headers.authorization ?? "").replace(/^Bearer /, ""));
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } }));
+    });
+    await new Promise<void>((r) => fake.listen(0, "127.0.0.1", r));
+    process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${(fake.address() as AddressInfo).port}`;
+  });
+  afterAll(() => {
+    delete process.env.ANTHROPIC_BASE_URL;
+    return new Promise<void>((r) => fake.close(() => r()));
+  });
+
+  it("says the server takes them", async () => {
+    expect(await (await fetch(`${base}/api/health`)).json()).toMatchObject({ ownKeys: true });
+  });
+
+  it("refuses a missing or malformed key", async () => {
+    expect((await post("/api/check-key", {})).status).toBe(400);
+    expect((await post("/api/check-key", {}, { "x-anthropic-key": "sk-ant- has spaces" })).status).toBe(400);
+  });
+
+  it("uses the browser's key for that call, and says when Anthropic refuses it", async () => {
+    const r = await post("/api/check-key", {}, { "x-anthropic-key": "sk-ant-test-check" });
+    expect(r.status).toBe(401);
+    expect(seen).toContain("sk-ant-test-check");
+    // AI calls work with no server key at all, and skip the server's rate limit (2 per hour here).
+    for (let i = 0; i < 3; i++) {
+      const e = await post("/api/explain", { machineId: "T1", facts: ["T1 is parked."] }, { "x-anthropic-key": "sk-ant-test-explain" });
+      expect(e.status).toBe(401);
+      expect(((await e.json()) as { error: string }).error).toMatch(/your key/);
+    }
+    expect(seen.filter((k) => k === "sk-ant-test-explain").length).toBeGreaterThanOrEqual(3);
+  });
+});

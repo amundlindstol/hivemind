@@ -63,7 +63,16 @@ decisions come from the rule engine. To use real models, copy `.env.example` to
 - `TYPESAFE_API_KEY`: TypeSafe AI's Jev System One model as a decision engine.
   **The request format in `server/jev.ts` is unverified** (see QUESTIONS.md).
 
-The browser never sees a key. The server is a thin proxy: it builds the prompts
+**Your own key, just for a demo.** No key on the server? Open the 🧠 menu, paste an
+Anthropic key under "Your own key" and pick how long to keep it (30 min, 2 or 8 hours).
+It is checked with a free call, then kept only in that browser tab (sessionStorage):
+it is gone when the tab closes, the time runs out, or you press Forget now. Each AI
+call sends it to this site's own server, which uses it for that call only and never
+stores or logs it; calls on your key skip the server's rate limit. Use a key with a
+spend limit and revoke it afterwards, and put the site behind HTTPS if it's reachable
+from the internet (the menu warns on plain http).
+
+With the server's own keys, the browser never sees a key. The server is a thin proxy: it builds the prompts
 itself from a validated site brief, rate-limits per IP and has a daily cap. Behind a
 reverse proxy, set `TRUST_PROXY=1` so the limiter sees the real client address.
 

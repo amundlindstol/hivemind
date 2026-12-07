@@ -31,6 +31,33 @@ export interface Health {
   jev: boolean;
   plannerModel: string;
   decisionModel: string;
+  /** The server accepts keys sent by the browser. */
+  ownKeys?: boolean;
+}
+
+/**
+ * API keys pasted into this browser tab for a demo. They live in sessionStorage (this tab
+ * only, gone when it closes) and are forgotten at `expiresAt`. They go to this site's own
+ * server with each AI call, which uses them for that call and keeps nothing.
+ */
+export interface OwnKeys {
+  anthropic: string;
+  typesafe: string;
+  expiresAt: number;
+}
+
+const OWN_KEYS = "hivemind.ownKeys";
+
+function loadOwnKeys(): OwnKeys | null {
+  if (typeof sessionStorage === "undefined") return null;
+  try {
+    const k = JSON.parse(sessionStorage.getItem(OWN_KEYS) ?? "null") as OwnKeys | null;
+    if (k && k.expiresAt > Date.now() && (k.anthropic || k.typesafe)) return k;
+  } catch {
+    /* ignore */
+  }
+  sessionStorage.removeItem(OWN_KEYS);
+  return null;
 }
 
 export interface UsageInfo {
@@ -81,7 +108,10 @@ export interface EngineStats {
 const MAX_ATTEMPTS = 3;
 
 export class AiHost {
-  health: Health | null = null;
+  /** What the server has configured itself. */
+  serverHealth: Health | null = null;
+  ownKeys: OwnKeys | null = loadOwnKeys();
+  private forgetTimer: ReturnType<typeof setTimeout> | null = null;
   engine: DecisionEngine = "rules";
   plannerMode: PlannerMode = "auto";
   replaying = false;
@@ -95,7 +125,63 @@ export class AiHost {
   constructor(
     private sim: Simulation,
     private readonly apiBase = "/api",
-  ) {}
+  ) {
+    this.scheduleForget();
+  }
+
+  /** What can run: the server's own keys, or keys pasted in this tab. */
+  get health(): Health | null {
+    const h = this.serverHealth;
+    if (!h) return null;
+    const k = this.ownKeys;
+    return { ...h, claude: h.claude || !!k?.anthropic, jev: h.jev || !!k?.typesafe };
+  }
+
+  set health(h: Health | null) {
+    this.serverHealth = h;
+  }
+
+  /**
+   * Use keys pasted in the page for `minutes`. The Anthropic key is checked first (a free
+   * call); throws with the server's message if it's refused.
+   */
+  async useOwnKeys(anthropic: string, typesafe: string, minutes: number): Promise<void> {
+    anthropic = anthropic.trim();
+    typesafe = typesafe.trim();
+    if (!anthropic && !typesafe) throw new Error("Paste a key first.");
+    if (anthropic) {
+      const r = await fetch(`${this.apiBase}/check-key`, { method: "POST", headers: { "content-type": "application/json", "x-anthropic-key": anthropic }, body: "{}", signal: AbortSignal.timeout(15_000) });
+      if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error ?? `HTTP ${r.status}`);
+    }
+    this.ownKeys = { anthropic, typesafe, expiresAt: Date.now() + minutes * 60_000 };
+    sessionStorage.setItem(OWN_KEYS, JSON.stringify(this.ownKeys));
+    this.scheduleForget();
+    this.emit();
+  }
+
+  forgetOwnKeys(): void {
+    this.ownKeys = null;
+    if (typeof sessionStorage !== "undefined") sessionStorage.removeItem(OWN_KEYS);
+    if (this.forgetTimer) clearTimeout(this.forgetTimer);
+    this.forgetTimer = null;
+    this.emit();
+  }
+
+  private scheduleForget(): void {
+    if (this.forgetTimer) clearTimeout(this.forgetTimer);
+    this.forgetTimer = null;
+    if (!this.ownKeys) return;
+    // setTimeout caps at about 24 days; keys live hours at most.
+    this.forgetTimer = setTimeout(() => this.forgetOwnKeys(), Math.max(0, this.ownKeys.expiresAt - Date.now()));
+  }
+
+  /** Request headers: JSON, plus any keys pasted in this tab. */
+  private headers(): Record<string, string> {
+    const h: Record<string, string> = { "content-type": "application/json" };
+    if (this.ownKeys?.anthropic) h["x-anthropic-key"] = this.ownKeys.anthropic;
+    if (this.ownKeys?.typesafe) h["x-typesafe-key"] = this.ownKeys.typesafe;
+    return h;
+  }
 
   /** Swap the simulation (reset / replay) and drop in-flight work. */
   attach(sim: Simulation): void {
@@ -110,9 +196,9 @@ export class AiHost {
   async refreshHealth(): Promise<Health | null> {
     try {
       const r = await fetch(`${this.apiBase}/health`, { signal: AbortSignal.timeout(3000) });
-      this.health = r.ok ? ((await r.json()) as Health) : null;
+      this.serverHealth = r.ok ? ((await r.json()) as Health) : null;
     } catch {
-      this.health = null;
+      this.serverHealth = null;
     }
     this.emit();
     return this.health;
@@ -170,7 +256,7 @@ export class AiHost {
   async askRemote(engine: "claude" | "jev", req: DecisionRequest, timeoutMs = 15_000): Promise<{ decision: Decision; costUsd: number }> {
     const r = await fetch(`${this.apiBase}/decide`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: this.headers(),
       body: JSON.stringify({
         provider: engine,
         kind: req.kind,
@@ -208,7 +294,7 @@ export class AiHost {
     try {
       const r = await fetch(`${this.apiBase}/explain`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: this.headers(),
         body: JSON.stringify({ machineId, facts: base.facts.map((f) => f.text.slice(0, 500)).slice(0, 24) }),
         signal: AbortSignal.timeout(15_000),
       });
@@ -233,7 +319,7 @@ export class AiHost {
     try {
       const r = await fetch(`${this.apiBase}/report`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: this.headers(),
         body: JSON.stringify({ facts: base.facts.map((f) => f.slice(0, 600)).slice(0, 80) }),
         signal: AbortSignal.timeout(45_000),
       });
@@ -262,7 +348,7 @@ export class AiHost {
     try {
       const r = await fetch(`${this.apiBase}/ask`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: this.headers(),
         body: JSON.stringify({ question: question.slice(0, 300), facts: facts.map((f) => f.text) }),
         signal: AbortSignal.timeout(30_000),
       });
@@ -299,7 +385,7 @@ export class AiHost {
         try {
           const r = await fetch(`${this.apiBase}/plan`, {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: this.headers(),
             body: JSON.stringify({ prompt, brief: buildBrief(sim), feedback }),
             signal: AbortSignal.timeout(45_000),
           });

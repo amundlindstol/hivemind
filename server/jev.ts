@@ -10,8 +10,8 @@ import { config } from "./config";
 import { UpstreamError, type Usage } from "./anthropic";
 import type { DecideRequest } from "./schemas";
 
-export async function decideWithJev(req: DecideRequest): Promise<{ choice: string; confidence: number; rationale: string; usage: Usage }> {
-  if (!config.typesafeKey) throw new UpstreamError("No TYPESAFE_API_KEY configured on the server.", 503);
+export async function decideWithJev(req: DecideRequest, apiKey = config.typesafeKey): Promise<{ choice: string; confidence: number; rationale: string; usage: Usage }> {
+  if (!apiKey) throw new UpstreamError("No TYPESAFE_API_KEY configured on the server.", 503);
   const started = Date.now();
   const body = {
     model: config.jevModel,
@@ -28,7 +28,7 @@ export async function decideWithJev(req: DecideRequest): Promise<{ choice: strin
   try {
     res = await fetch(config.typesafeUrl, {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${config.typesafeKey}` },
+      headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(8000),
     });

@@ -298,6 +298,8 @@ export class App {
     this.bindViewport();
     this.bindKeys();
     this.host.listeners.push(() => this.refreshPlanner());
+    this.host.listeners.push(() => (this.refreshHealth(), this.refreshKeyPanel()));
+    setInterval(() => this.refreshKeyPanel(), 15_000);
     void this.host.refreshHealth().then(() => this.refreshHealth());
     this.refreshAll();
     void this.openSharedRun();
@@ -356,6 +358,7 @@ export class App {
           h("div.menu-label", "AI server"),
           el.healthNote,
           h("p.small.muted", "Without API keys everything runs offline: a keyword planner and a rule engine."),
+          this.keyPanel,
         ),
         "brains",
       ),
@@ -2243,6 +2246,81 @@ export class App {
     el.beliefNote.style.display = this.view.layers.belief ? "" : "none";
   }
 
+  // ------------------------------------------------------------- own keys
+
+  private readonly keyPanel = h("div.key-panel") as HTMLElement & { _key?: string };
+  private readonly keyCountdown = h("span");
+
+  /**
+   * "Use your own key": paste an API key for a demo. It stays in this tab only, for the
+   * time chosen, and goes to this site's server with each AI call (never stored there).
+   */
+  private refreshKeyPanel(): void {
+    const k = this.host.ownKeys;
+    const server = this.host.serverHealth;
+    if (k) {
+      const mins = Math.max(0, Math.round((k.expiresAt - Date.now()) / 60_000));
+      this.keyCountdown.textContent = mins >= 60 ? `${Math.floor(mins / 60)} h ${mins % 60} min` : `${mins} min`;
+    }
+    renderIf(this.keyPanel, `${!!server}:${server?.ownKeys}:${k?.expiresAt ?? 0}`, () => this.keyPanelBody().filter((x): x is HTMLElement => !!x));
+  }
+
+  private keyPanelBody(): Array<HTMLElement | null> {
+    const k = this.host.ownKeys;
+    const server = this.host.serverHealth;
+    const label = h("div.menu-label", "Your own key", h("span.muted", " · for a demo, this tab only"));
+    if (!server) return [label, h("p.small.muted", "Needs the Hivemind server (npm run dev, or the Docker image); this copy runs in the browser alone.")];
+    if (!server.ownKeys) return [label, h("p.small.muted", "This server doesn't accept keys from the browser.")];
+    if (k) {
+      return [
+        label,
+        h("div.key-on", "🔑 ", h("b", [k.anthropic && "Claude", k.typesafe && "Jev"].filter(Boolean).join(" and ")), " on your key · forgotten in ", this.keyCountdown),
+        h(
+          "div.row",
+          h("button.btn.small", { on: { click: () => (this.host.forgetOwnKeys(), this.toast("Key forgotten. Back to what the server has.")) } }, "Forget now"),
+        ),
+        this.host.engine === "rules" && k.anthropic ? h("p.small.muted", "Choose Claude under Decisions to have it answer the machines' questions too.") : null,
+      ];
+    }
+    const anthropic = h("input.key-input", { type: "password", placeholder: "Anthropic key (sk-ant-…)", autocomplete: "off", spellcheck: "false" }) as HTMLInputElement;
+    const typesafe = h("input.key-input", { type: "password", placeholder: "Jev key (optional)", autocomplete: "off", spellcheck: "false" }) as HTMLInputElement;
+    const minutes = h(
+      "select.key-time",
+      { title: "How long this tab keeps the key" },
+      h("option", { value: "30" }, "30 min"),
+      h("option", { value: "120", selected: true }, "2 hours"),
+      h("option", { value: "480" }, "8 hours"),
+    ) as HTMLSelectElement;
+    const status = h("div.small.key-status");
+    const go = h("button.btn.small.primary", "Use key") as HTMLButtonElement;
+    const submit = async () => {
+      go.disabled = true;
+      status.textContent = "Checking the key…";
+      try {
+        await this.host.useOwnKeys(anthropic.value, typesafe.value, Number(minutes.value));
+        this.toast("Your key is on for this tab. The planner now uses Claude.");
+      } catch (e) {
+        status.textContent = (e as Error).message;
+        go.disabled = false;
+      }
+    };
+    go.addEventListener("click", () => void submit());
+    for (const i of [anthropic, typesafe]) i.addEventListener("keydown", (e) => (e.stopPropagation(), (e as KeyboardEvent).key === "Enter" && void submit()));
+    const local = /^(localhost|127\.|\[::1\])/.test(location.hostname);
+    return [
+      label,
+      anthropic,
+      typesafe,
+      h("div.row", minutes, go),
+      status,
+      h(
+        "p.small.muted",
+        "Kept in this tab only: gone when it closes or the time runs out. Each AI call sends it to this site's server, which uses it for that call and keeps nothing. Best: a key with a spend limit, revoked after the demo.",
+      ),
+      location.protocol === "http:" && !local ? h("p.small.key-warn", "⚠ This page is plain http, so the key crosses the network unencrypted. Fine on your own network; over the internet, put Hivemind behind HTTPS.") : null,
+    ];
+  }
+
   /** "🧠 Offline · Rules ▾": the planner actually in use and the decision engine. */
   private refreshAiButton(): void {
     const hl = this.host.health;
@@ -2250,7 +2328,7 @@ export class App {
     const planner = mode === "offline" || (mode === "auto" && !hl?.claude) ? "Offline" : "LLM";
     const engine = { rules: "Rules", claude: "Claude", jev: "Jev" }[this.host.engine];
     const dot = h(`span.ai-dot.${hl?.claude ? "on" : "off"}`);
-    this.el.aiBtn.replaceChildren("🧠 ", dot, h("span.lbl", `${planner} · ${engine}`), " ▾");
+    this.el.aiBtn.replaceChildren("🧠 ", dot, h("span.lbl", `${planner} · ${engine}`), this.host.ownKeys ? " 🔑" : "", " ▾");
   }
 
   private refreshHealth(): void {
@@ -2263,7 +2341,7 @@ export class App {
     } else {
       const parts = [hl.claude ? `Claude ✓` : "Claude ✗", hl.jev ? "Jev ✓" : "Jev ✗"];
       note.className = `badge ${hl.claude ? "live" : "warn"}`;
-      note.textContent = parts.join(" · ");
+      note.textContent = parts.join(" · ") + (this.host.ownKeys && !this.host.serverHealth?.claude ? " (your key)" : "");
       note.title = hl.claude ? `Planner: ${hl.plannerModel}; decisions: ${hl.decisionModel}` : "No ANTHROPIC_API_KEY on the server: using the offline planner.";
     }
     for (const b of this.el.engineSeg.querySelectorAll<HTMLButtonElement>("button")) {

@@ -54,7 +54,7 @@ export const LEVELS: readonly Level[] = [
     speed: "A few seconds, once per mission",
     short: "Turns your wish into a checked to-do list.",
     eli5: "Like a foreman writing a to-do list from your wish: clear this road first, then haul from pile A, then park. Before anyone moves, a strict checker reads the list. If a step is impossible (a road that doesn't exist, a machine that can't do the job) the list goes back to be fixed.",
-    real: "An LLM (Claude) writes a typed task graph through structured output. A schema and a semantic validator (routes, capacities, materials, dependencies) reject bad plans and feed the errors back for repair. Without an API key, a deterministic keyword parser writes the plan instead.",
+    real: "An LLM (Claude) writes a typed task graph through structured output. A schema and a semantic validator (routes, capacities, materials, dependencies) reject bad plans and feed the errors back for repair. Without an API key, a deterministic keyword parser writes the plan instead: fine for requests worded like the presets, but it drops what it doesn't recognise. For a demo you can paste your own key in the 🧠 menu; it stays in that browser tab for the time you choose.",
     live: (sim) => {
       if (!sim.tasks.length) return "No to-do list yet.";
       const done = sim.tasks.filter((t) => t.status === "done").length;
