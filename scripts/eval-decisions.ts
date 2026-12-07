@@ -13,7 +13,12 @@ import { describeDecisionKind } from "../src/ai/decisions";
 import { decideByRules } from "../src/ai/providers/rules";
 import { DECISION_OPTIONS, type DecisionRequest } from "../src/sim/types";
 import { CASES, type EvalCase } from "../eval/cases";
-import { config } from "../server/config";
+import { existsSync } from "node:fs";
+import { decideWithClaude } from "../src/ai/remote/claude";
+import { decideWithJev } from "../src/ai/remote/jev";
+
+if (existsSync(".env")) process.loadEnvFile(".env");
+const keys = { claude: process.env.ANTHROPIC_API_KEY ?? "", jev: process.env.TYPESAFE_API_KEY ?? "" };
 
 const THRESHOLD = 0.55;
 
@@ -52,8 +57,7 @@ const engines: Engine[] = [
 ];
 
 async function remote(name: "claude" | "jev"): Promise<Engine> {
-  const mod = name === "claude" ? await import("../server/anthropic") : await import("../server/jev");
-  const decide = name === "claude" ? (mod as typeof import("../server/anthropic")).decideWithClaude : (mod as typeof import("../server/jev")).decideWithJev;
+  const decide = name === "claude" ? decideWithClaude : decideWithJev;
   return {
     name,
     run: async (c) => {
@@ -66,7 +70,7 @@ async function remote(name: "claude" | "jev"): Promise<Engine> {
           briefing: describeDecisionKind(c.kind),
           options: [...DECISION_OPTIONS[c.kind]],
           context: c.context,
-        });
+        }, keys[name]);
         return { choice: r.choice, confidence: r.confidence, latencyMs: performance.now() - t, costUsd: r.usage.costUsd ?? 0 };
       } catch (e) {
         return { choice: "error", confidence: 0, latencyMs: performance.now() - t, costUsd: 0, error: e instanceof Error ? e.message : String(e) };
@@ -75,8 +79,8 @@ async function remote(name: "claude" | "jev"): Promise<Engine> {
   };
 }
 
-if (config.anthropicKey) engines.push(await remote("claude"));
-if (config.typesafeKey) engines.push(await remote("jev"));
+if (keys.claude) engines.push(await remote("claude"));
+if (keys.jev) engines.push(await remote("jev"));
 
 const rows: string[] = [];
 const summary: string[] = [];

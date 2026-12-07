@@ -32,8 +32,8 @@ const browser = await chromium.launch({
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 const errors: string[] = [];
 page.on("pageerror", (e) => errors.push(e.message));
-// Without an API server, /api calls fail by design (the app falls back offline); anything else must load.
-page.on("response", (r) => !r.ok() && !r.url().includes("/api/") && errors.push(`${r.status()} ${r.url()}`));
+// Everything the page loads must load: there is no API server.
+page.on("response", (r) => !r.ok() && errors.push(`${r.status()} ${r.url()}`));
 page.on("console", (m) => m.type() === "error" && !m.text().startsWith("Failed to load resource") && errors.push(m.text()));
 await page.addInitScript(() => localStorage.setItem("hivemind.introSeen", "1"));
 await page.goto(`http://localhost:${PORT}/`);

@@ -54,7 +54,7 @@ export const LEVELS: readonly Level[] = [
     speed: "A few seconds, once per mission",
     short: "Turns your wish into a checked to-do list.",
     eli5: "Like a foreman writing a to-do list from your wish: clear this road first, then haul from pile A, then park. Before anyone moves, a strict checker reads the list. If a step is impossible (a road that doesn't exist, a machine that can't do the job) the list goes back to be fixed.",
-    real: "An LLM (Claude) writes a typed task graph through structured output. A schema and a semantic validator (routes, capacities, materials, dependencies) reject bad plans and feed the errors back for repair. Without an API key, a deterministic keyword parser writes the plan instead: fine for requests worded like the presets, but it drops what it doesn't recognise. For a demo you can paste your own key in the 🧠 menu; it stays in that browser tab for the time you choose.",
+    real: "An LLM (Claude) writes a typed task graph through structured output. A schema and a semantic validator (routes, capacities, materials, dependencies) reject bad plans and feed the errors back for repair. Without an API key, a deterministic keyword parser writes the plan instead: fine for requests worded like the presets, but it drops what it doesn't recognise. For a demo you can paste your own key in the 🧠 menu; it stays in that browser tab for the time you choose, and the page sends it straight to Anthropic.",
     live: (sim) => {
       if (!sim.tasks.length) return "No to-do list yet.";
       const done = sim.tasks.filter((t) => t.status === "done").length;
@@ -377,7 +377,7 @@ export const TOUR: readonly TourStep[] = [
   {
     targets: ["brains", "time"],
     title: "9 · The brains and the clock",
-    text: "The 🧠 button chooses who plans (an LLM, or offline rules) and who answers the machines' quick questions. Without API keys everything runs offline. Next to it, pause or speed time up to 32×.",
+    text: "The 🧠 button chooses who plans (an LLM, or offline rules) and who answers the machines' quick questions. Without a key everything runs offline, right in your browser; paste your own key there to switch on the real AI. Next to it, pause or speed time up to 32×.",
   },
   {
     targets: ["extras"],
@@ -563,6 +563,10 @@ export const TECH_NOTES: ReadonlyArray<[string, string]> = [
   ["Manned machines", "The water truck (key m) is driven by a person. The controller knows only its GPS position, not its intent, so autonomous machines won't take a cell it is about to enter, brake when it heads their way and back off to their own cell to let it pass. Take control of any ground machine to drive it yourself: its job goes back to the auction and the fleet treats it the same way. A driver assist still stops you before a person, a machine or a bank."],
   ["Explainable", "Why? (Y) answers from facts read off a machine's typed state (its job, who holds the cell it waits for, safety tracks, link, weather, last decision) and cites them. An LLM can phrase the answer, but only from those facts."],
   ["Forking the future", "A run is a pure function of its seed and timed commands, so any moment can be rebuilt and played forward. 🔮 Compare options forks the site and plays each plan variant to the end in parallel workers before anything moves; the timeline rewinds to any moment and replays it exactly until you change something. The challenge scores your sabotage against the undisturbed run, forecast the same way. In the challenge you play the saboteur, so the site's own simulated operator answers the machines' questions, not you."],
+  [
+    "Runs in the browser",
+    "There is no backend: the build is a static site. The simulation, offline planner, rule engine, forks, replays and reports all run in the page. With a pasted key the page calls Anthropic's API directly (opting in to direct browser access), so the key goes only to Anthropic and lives in sessionStorage until it expires. The prompts are built in the browser from a size-capped site brief; every answer still goes through the same schema, validator and fact checks. Jev is called the same way, if TypeSafe's API allows calls from a web page; otherwise its decisions fall back to rules.",
+  ],
   ["Deterministic and replayable", "The simulation is a pure function of (seed, timed commands). Plans and decisions enter as commands, so every run can be exported and replayed exactly without calling a model again."],
 ];
 

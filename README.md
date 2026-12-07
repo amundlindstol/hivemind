@@ -42,68 +42,40 @@ state, and the app checks that the replay reproduces it.
 
 ## Run it
 
-Needs Node 22 or newer.
+Hivemind runs entirely in the browser: there is no server. Needs Node 22 or newer to
+build.
 
 ```bash
 npm install
-npm run dev          # web on :5173, API on :8787
+npm run dev          # http://localhost:5173
 ```
 
-Open http://localhost:5173. A first visit shows a short welcome: take the one-minute
-tour of the dashboard, watch the showcase, or start playing. **❓ Guide** (key `?`)
-explains how the simulation works in plain words, level by level, from your request
-down to the safety reflex; the technical notes are folded underneath.
+A first visit shows a short welcome: take the one-minute tour of the dashboard, watch
+the showcase, or start playing. **❓ Guide** (key `?`) explains how the simulation
+works in plain words, level by level, from your request down to the safety reflex;
+the technical notes are folded underneath.
 
-Without any keys everything works offline: the planner is a deterministic parser and
-decisions come from the rule engine. To use real models, copy `.env.example` to
-`.env` and set:
+Without a key everything works offline: the planner is a deterministic parser and
+decisions come from the rule engine.
 
-- `ANTHROPIC_API_KEY`: Claude for the planner and as a decision engine
-  (`PLANNER_MODEL` defaults to `claude-haiku-5-5`).
-- `TYPESAFE_API_KEY`: TypeSafe AI's Jev System One model as a decision engine.
-  **The request format in `server/jev.ts` is unverified** (see QUESTIONS.md).
+**Real AI, just for a demo.** Open the 🧠 menu, paste an Anthropic key under "Your own
+key" and pick how long to keep it (30 min, 2 or 8 hours). It is checked with a free
+call, then kept only in that browser tab (sessionStorage): it is gone when the tab
+closes, the time runs out, or you press Forget now. The page then calls Anthropic
+directly (the API allows this when a request opts in to direct browser access), so the
+key goes nowhere else. Claude then plans missions (`claude-haiku-5-5`), can answer the
+machines' questions, and words "Why?", the shift report and Ask. Use a key with a spend
+limit and revoke it afterwards. A TypeSafe AI key turns on Jev as a decision engine;
+**the request format in `src/ai/remote/jev.ts` is unverified** (see QUESTIONS.md), and
+if TypeSafe's API doesn't accept calls from a web page, decisions fall back to rules.
 
-**Your own key, just for a demo.** No key on the server? Open the 🧠 menu, paste an
-Anthropic key under "Your own key" and pick how long to keep it (30 min, 2 or 8 hours).
-It is checked with a free call, then kept only in that browser tab (sessionStorage):
-it is gone when the tab closes, the time runs out, or you press Forget now. Each AI
-call sends it to this site's own server, which uses it for that call only and never
-stores or logs it; calls on your key skip the server's rate limit. Use a key with a
-spend limit and revoke it afterwards, and put the site behind HTTPS if it's reachable
-from the internet (the menu warns on plain http).
+### Publishing it (GitHub Pages)
 
-With the server's own keys, the browser never sees a key. The server is a thin proxy: it builds the prompts
-itself from a validated site brief, rate-limits per IP and has a daily cap. Behind a
-reverse proxy, set `TRUST_PROXY=1` so the limiter sees the real client address.
-
-Production: `npm run build && npm start` serves the built app and the API from one
-Node process. Or as a container:
-
-```bash
-docker build -t hivemind .
-docker run -p 8787:8787 -e ANTHROPIC_API_KEY=... hivemind   # http://localhost:8787
-```
-
-### On a home server (Unraid), updating itself
-
-Every push to the default branch that passes CI is built into
-`ghcr.io/amundlindstol/hivemind:latest` (workflow `Docker image`).
-`docker-compose.yml` runs that image plus a Watchtower that checks for a new one
-every 5 minutes and restarts Hivemind on it. It touches nothing else on the server.
-
-1. On Unraid, install the **Docker Compose Manager** plugin (Apps tab), then
-   Docker → Compose → Add New Stack, named `hivemind`.
-2. Paste `docker-compose.yml` as the stack's compose file, and fill its `.env`
-   from `.env.example` (the API keys are optional).
-3. While the GitHub repository is private, its image is too. Create a classic token at
-   GitHub → Settings → Developer settings → Personal access tokens with only the
-   `read:packages` scope, and put your user name and the token in `GHCR_USER` and
-   `GHCR_TOKEN`. Pull once with it, in the Unraid terminal:
-   `docker login ghcr.io -u <user>` (paste the token as the password).
-4. Compose Up, and open `http://<server>:8787`.
-
-To stay on one version, set `HIVEMIND_TAG` to a commit SHA instead of `latest`.
-`docker logs hivemind-watchtower` shows each update.
+`npm run build` writes a static site to `dist/`, with relative paths, so it works from
+any folder on any static host. The `Deploy to Pages` workflow publishes it after every
+green CI run on the default branch. Turn it on once: Settings → Pages → Source:
+**GitHub Actions**. (Pages from a private repository needs a paid GitHub plan; the
+published site itself is public either way.)
 
 ### Things to try
 
@@ -275,7 +247,7 @@ To stay on one version, set `HIVEMIND_TAG` to a commit SHA instead of `latest`.
   hand-labelled cases and a reliability diagram shows whether its stated confidence
   matches how often it's right (the hand-over threshold depends on that), with
   expected calibration error, Brier score and unsafe answers. Rules score instantly;
-  Claude and Jev on a click when the server has their keys.
+  Claude and Jev on a click once their keys are pasted.
 - **Productivity tab:** tonnes per hour and where each machine's time goes
   (working, queueing at the loader, traffic, safety stops), with a loader-bound or
   truck-bound verdict. Try the same haul with 2 trucks and with 4.
@@ -290,7 +262,7 @@ A timed walkthrough for a recording or live demo is in [docs/demo-script.md](doc
 
 ## Comparing decision engines
 
-`npm run eval` runs every System 1 engine that has a key on 21 hand-labelled
+`npm run eval` runs every System 1 engine that has a key in `.env` (see `.env.example`) on 21 hand-labelled
 situations (`eval/cases.ts`) and writes `eval/results.md`: accuracy, *unsafe*
 answers (e.g. "proceed slowly" past something that might be a person), how often it
 would hand over to the operator, mean confidence when right vs wrong, latency and
@@ -322,12 +294,12 @@ src/sim/         deterministic simulation (no DOM, runs in Node)
   fingerprint.ts   state hash for determinism tests and replay checks
 src/ai/          planner schema, validator, offline parser, prompts, decision engines,
                  "Why?" facts and explanations
-server/          API proxy (Claude, Jev), rate limiting, static hosting
+  remote/          Claude and Jev, called from the browser with a pasted key
 src/render/      Three.js scene, procedural machine models, terrain
 src/ui/          console UI
   guide.ts         welcome, dashboard tour and the plain-language guide (keep it current)
 scripts/         headless runs, fuzzing, showcase debugging
-tests/           vitest: determinism, safety, recovery, planning, validation, server
+tests/           vitest: determinism, safety, recovery, planning, validation, AI calls
 ```
 
 ```bash

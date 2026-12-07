@@ -1,8 +1,7 @@
 /**
- * A compact, validated description of the site sent to the planner. The
- * browser builds it from the simulation; the server validates it with zod and
- * builds the prompt itself, so the public API can't be used as a free
- * general-purpose LLM proxy.
+ * A compact description of the site sent to the planner. The browser builds it
+ * from the simulation and turns it into the prompt (plannerPrompt.ts). The zod
+ * schema caps every field, so a planner request stays small.
  */
 import { z } from "zod";
 import type { Simulation } from "../sim/simulation";
@@ -13,7 +12,7 @@ const Short = z.string().max(120);
 
 export const SiteBriefSchema = z.object({
   site: Short,
-  /** Which demo layout, so the server can add its fixed site facts (absent: the quarry). */
+  /** Which demo layout, so the prompt can add its fixed site facts (absent: the quarry). */
   layout: z.enum(SITE_IDS as [string, ...string[]]).optional(),
   piles: z.array(z.object({ id: Id, name: Short, material: Id, tonnes: z.number().min(0).max(100000) })).max(10),
   dumps: z.array(z.object({ id: Id, name: Short, accepts: z.array(Id).max(5) })).max(10),

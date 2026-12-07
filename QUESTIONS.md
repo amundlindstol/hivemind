@@ -6,34 +6,36 @@ each one lists the default I picked so you can just confirm or override.
 ## 1. Jev API shape is a guess
 
 I couldn't load typesafe.ai docs from the build environment (fetch was blocked), so
-`server/jev.ts` sends my best guess at the request body:
+`src/ai/remote/jev.ts` sends my best guess at the request body:
 `{ model: "jev-latest", state, queries: [{ name, question, type: { enum } }] }` to
 `POST https://api.typesafe.ai/v1/systemone`, and parses the reply defensively
 (`extractDecision` accepts several plausible shapes).
 
 - **Default:** keep the guess, clearly marked UNVERIFIED in code and README. The UI
-  disables the Jev button unless `TYPESAFE_API_KEY` is set.
+  disables the Jev button until a Jev key is pasted in the 🧠 menu.
 - **Need from you:** if you have early access, paste one real request/response pair
   (or the docs page) and I'll make the adapter exact.
 
 ## 2. The LLM paths are untested against the live API
 
 There was no `ANTHROPIC_API_KEY` in the build environment. The Claude planner and
-Claude decision engine type-check against the SDK and the server answers 503
-cleanly without a key, but no real call was made.
+Claude decision engine type-check against the SDK and are tested against a fake
+Anthropic API (`tests/remote.test.ts`), but no real call was made.
 
 - **Default:** offline planner + rules engine are the zero-config experience; Auto
-  mode picks the LLM when the server reports a key.
-- **To do on your side:** put a key in `.env`, run `npm run dev`, try a few prompts.
+  mode picks the LLM once a key is pasted.
+- **To do on your side:** run `npm run dev`, paste a key in the 🧠 menu, try a few prompts.
   Watch the planner trace panel: it shows each attempt, validator errors and cost.
 
 ## 3. Which model for the planner?
 
 - **Default:** `claude-haiku-5-5` for both planner and decisions (cheapest; a
-  mission costs a fraction of a cent). `PLANNER_MODEL` in `.env` switches it, e.g. to
-  `claude-sonnet-5-5` if Haiku plans badly on tricky prompts.
+  mission costs a fraction of a cent). `PLANNER_MODEL` in `src/ai/remote/models.ts`
+  switches it, e.g. to `claude-sonnet-5-5` if Haiku plans badly on tricky prompts.
 
 ## 4. Where should this be hosted?
+
+*Superseded by 32: there is no server any more; GitHub Pages publishes it.*
 
 The front end is static (Vite build). The API is one small Node process.
 
@@ -238,7 +240,7 @@ never relaxed. Thresholds are per decision kind, not per engine.
   replays). No automatic tightening when the operator overrides: the note says to
   keep handing those over.
 - **Questions:** should thresholds be per engine too (Claude vs rules vs Jev)? Should
-  the learning persist across sessions (e.g. saved on the server)?
+  the learning persist across sessions (e.g. saved in the browser)?
 
 ## 21. Shift report
 
@@ -249,9 +251,9 @@ sentences without citations, with unknown citations or with a number not found i
 their cited facts are removed and listed. Numbers written as words are not checked.
 
 - **Default:** template immediately, Claude's version replaces it when it arrives
-  (if the server has a key).
+  (if a key is pasted).
 - **Questions:** should the report cover the whole session or only the last
-  mission? Should it be emailed or saved on the server at the end of a shift?
+  mission? Should it be downloadable at the end of a shift?
 
 ## 22. Second site: open-cut mine
 
@@ -410,3 +412,25 @@ time 1785 → 1666 s.
   keeps the claim while it stands there.
 - **Question:** the excavator is slow, so trucks behind it on the ramp to the north
   road crawl. Would a passing place halfway up the ramp be a fair site change?
+
+## 32. Browser only, no server
+
+You asked for client only. The Node server, the Dockerfile, the Compose file for
+Unraid, the Docker image workflow and the server tests are gone. The page calls
+Anthropic itself with the key you paste in the 🧠 menu (the SDK's
+`dangerouslyAllowBrowser`, which sends `anthropic-dangerous-direct-browser-access`).
+
+- **Default:** no built-in key at all. Without a pasted key the site runs offline
+  (keyword planner, rule engine), as before. The rate limiter and daily cap went with
+  the server; your key's own spend limit is the cap now.
+- **Default:** the `Deploy to Pages` workflow now runs after every green CI run on the
+  default branch (it was manual). It fails until Pages is switched on (Settings →
+  Pages → Source: GitHub Actions), and Pages from a private repo needs a paid plan.
+- **Default:** Jev is also called from the browser. If TypeSafe's API doesn't allow
+  calls from a web page (CORS), the call fails and the rule engine answers; the
+  decision says so.
+- **Default:** `npm run eval` still scores Claude and Jev from the command line, with
+  keys in `.env`.
+- **Question:** your Unraid container is now orphaned (no new images get built). Stop
+  and remove the `hivemind` stack there, or would you like a tiny static-file container
+  (nginx serving `dist/`) to keep a copy at home?

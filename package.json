@@ -2,18 +2,15 @@
   "name": "hivemind",
   "version": "0.1.0",
   "private": true,
-  "description": "Autonomous quarry fleet demo: a two-speed AI brain (slow LLM mission planner + fast typed decisions) over a deterministic simulation.",
+  "description": "Autonomous quarry fleet demo that runs entirely in the browser: a two-speed AI brain (slow LLM mission planner + fast typed decisions) over a deterministic simulation.",
   "type": "module",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "dev": "concurrently -k -n web,api -c cyan,magenta \"vite\" \"tsx watch server/index.ts\"",
-    "dev:web": "vite",
-    "dev:api": "tsx watch server/index.ts",
+    "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "start:api": "tsx server/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -22,7 +19,6 @@
     "inspect": "tsx scripts/inspect.ts",
     "traffic": "tsx scripts/traffic.ts",
     "showcase:headless": "tsx scripts/showcase.ts",
-    "start": "NODE_ENV=production tsx server/index.ts",
     "eval": "tsx scripts/eval-decisions.ts",
     "smoke": "tsx scripts/smoke.ts"
   },
@@ -30,14 +26,13 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",
     "three": "^0.187.0",
-    "tsx": "^4.23.15",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/three": "^0.187.0",
-    "concurrently": "^10.1.0",
     "playwright": "^1.63.0",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vitest": "^5.1.2"

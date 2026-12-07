@@ -300,7 +300,7 @@ export class App {
     this.host.listeners.push(() => this.refreshPlanner());
     this.host.listeners.push(() => (this.refreshHealth(), this.refreshKeyPanel()));
     setInterval(() => this.refreshKeyPanel(), 15_000);
-    void this.host.refreshHealth().then(() => this.refreshHealth());
+    this.refreshHealth();
     this.refreshAll();
     void this.openSharedRun();
     requestAnimationFrame((t) => this.frame(t));
@@ -320,7 +320,7 @@ export class App {
     el.skipBtn.addEventListener("click", () => this.skip(60));
 
     const plannerModes: Array<[PlannerMode, string, string]> = [
-      ["auto", "Auto", "Use the LLM planner if the server has an API key, otherwise the offline parser"],
+      ["auto", "Auto", "Use the LLM planner if you have pasted an Anthropic key, otherwise the offline parser"],
       ["llm", "LLM", "Claude plans the mission (structured output, validated, self-correcting)"],
       ["offline", "Offline", "Deterministic keyword parser, no API calls"],
     ];
@@ -355,9 +355,9 @@ export class App {
           el.plannerSeg,
           h("div.menu-label", "Decisions", h("span.muted", " · answers the machines' quick questions")),
           el.engineSeg,
-          h("div.menu-label", "AI server"),
+          h("div.menu-label", "AI engines"),
           el.healthNote,
-          h("p.small.muted", "Without API keys everything runs offline: a keyword planner and a rule engine."),
+          h("p.small.muted", "Without a key everything runs offline in your browser: a keyword planner and a rule engine."),
           this.keyPanel,
         ),
         "brains",
@@ -797,8 +797,8 @@ export class App {
   }
 
   private setEngine(e: DecisionEngine): void {
-    if (e !== "rules" && this.host.health && !this.host.health[e]) {
-      this.toast(`${e === "claude" ? "Claude" : "Jev"} isn't configured on the server; decisions will fall back to rules.`);
+    if (e !== "rules" && !this.host.health[e]) {
+      this.toast(`No ${e === "claude" ? "Anthropic" : "Jev"} key pasted; decisions will fall back to rules.`);
     }
     this.host.engine = e;
     this.refreshControls();
@@ -2253,31 +2253,27 @@ export class App {
 
   /**
    * "Use your own key": paste an API key for a demo. It stays in this tab only, for the
-   * time chosen, and goes to this site's server with each AI call (never stored there).
+   * time chosen, and the page sends it straight to Anthropic (or TypeSafe) with each AI call.
    */
   private refreshKeyPanel(): void {
     const k = this.host.ownKeys;
-    const server = this.host.serverHealth;
     if (k) {
       const mins = Math.max(0, Math.round((k.expiresAt - Date.now()) / 60_000));
       this.keyCountdown.textContent = mins >= 60 ? `${Math.floor(mins / 60)} h ${mins % 60} min` : `${mins} min`;
     }
-    renderIf(this.keyPanel, `${!!server}:${server?.ownKeys}:${k?.expiresAt ?? 0}`, () => this.keyPanelBody().filter((x): x is HTMLElement => !!x));
+    renderIf(this.keyPanel, `${k?.expiresAt ?? 0}`, () => this.keyPanelBody().filter((x): x is HTMLElement => !!x));
   }
 
   private keyPanelBody(): Array<HTMLElement | null> {
     const k = this.host.ownKeys;
-    const server = this.host.serverHealth;
     const label = h("div.menu-label", "Your own key", h("span.muted", " · for a demo, this tab only"));
-    if (!server) return [label, h("p.small.muted", "Needs the Hivemind server (npm run dev, or the Docker image); this copy runs in the browser alone.")];
-    if (!server.ownKeys) return [label, h("p.small.muted", "This server doesn't accept keys from the browser.")];
     if (k) {
       return [
         label,
         h("div.key-on", "🔑 ", h("b", [k.anthropic && "Claude", k.typesafe && "Jev"].filter(Boolean).join(" and ")), " on your key · forgotten in ", this.keyCountdown),
         h(
           "div.row",
-          h("button.btn.small", { on: { click: () => (this.host.forgetOwnKeys(), this.toast("Key forgotten. Back to what the server has.")) } }, "Forget now"),
+          h("button.btn.small", { on: { click: () => (this.host.forgetOwnKeys(), this.toast("Key forgotten. Back to offline: keyword planner and rules.")) } }, "Forget now"),
         ),
         this.host.engine === "rules" && k.anthropic ? h("p.small.muted", "Choose Claude under Decisions to have it answer the machines' questions too.") : null,
       ];
@@ -2315,9 +2311,9 @@ export class App {
       status,
       h(
         "p.small.muted",
-        "Kept in this tab only: gone when it closes or the time runs out. Each AI call sends it to this site's server, which uses it for that call and keeps nothing. Best: a key with a spend limit, revoked after the demo.",
+        "Kept in this tab only: gone when it closes or the time runs out. The page sends it straight to Anthropic over HTTPS with each AI call; there is no Hivemind server. Best: a key with a spend limit, revoked after the demo.",
       ),
-      location.protocol === "http:" && !local ? h("p.small.key-warn", "⚠ This page is plain http, so the key crosses the network unencrypted. Fine on your own network; over the internet, put Hivemind behind HTTPS.") : null,
+      location.protocol === "http:" && !local ? h("p.small.key-warn", "⚠ This page is plain http, so another script on the network could tamper with the page and read the key. Use the https address.") : null,
     ];
   }
 
@@ -2325,39 +2321,38 @@ export class App {
   private refreshAiButton(): void {
     const hl = this.host.health;
     const mode = this.host.plannerMode;
-    const planner = mode === "offline" || (mode === "auto" && !hl?.claude) ? "Offline" : "LLM";
+    const planner = mode === "offline" || (mode === "auto" && !hl.claude) ? "Offline" : "LLM";
     const engine = { rules: "Rules", claude: "Claude", jev: "Jev" }[this.host.engine];
-    const dot = h(`span.ai-dot.${hl?.claude ? "on" : "off"}`);
+    const dot = h(`span.ai-dot.${hl.claude ? "on" : "off"}`);
     this.el.aiBtn.replaceChildren("🧠 ", dot, h("span.lbl", `${planner} · ${engine}`), this.host.ownKeys ? " 🔑" : "", " ▾");
   }
 
   private refreshHealth(): void {
     const hl = this.host.health;
     const note = this.el.healthNote;
-    if (!hl) {
+    if (!hl.claude && !hl.jev) {
       note.className = "badge warn";
       note.textContent = "Offline mode";
-      note.title = "AI server offline. The offline planner and rule engine run entirely in your browser.";
+      note.title = "No key pasted. The offline planner and rule engine run entirely in your browser.";
     } else {
-      const parts = [hl.claude ? `Claude ✓` : "Claude ✗", hl.jev ? "Jev ✓" : "Jev ✗"];
-      note.className = `badge ${hl.claude ? "live" : "warn"}`;
-      note.textContent = parts.join(" · ") + (this.host.ownKeys && !this.host.serverHealth?.claude ? " (your key)" : "");
-      note.title = hl.claude ? `Planner: ${hl.plannerModel}; decisions: ${hl.decisionModel}` : "No ANTHROPIC_API_KEY on the server: using the offline planner.";
+      note.className = "badge live";
+      note.textContent = [hl.claude ? `Claude ✓` : "Claude ✗", hl.jev ? "Jev ✓" : "Jev ✗"].join(" · ") + " (your key)";
+      note.title = hl.claude ? `Planner: ${hl.plannerModel}; decisions: ${hl.decisionModel}` : "Jev only: the planner stays offline.";
     }
     for (const b of this.el.engineSeg.querySelectorAll<HTMLButtonElement>("button")) {
       const e = b.dataset.engine as DecisionEngine;
-      b.disabled = e !== "rules" && !hl?.[e];
+      b.disabled = e !== "rules" && !hl[e];
     }
-    for (const b of this.el.plannerSeg.querySelectorAll<HTMLButtonElement>("button")) b.disabled = b.dataset.mode === "llm" && !hl?.claude;
+    for (const b of this.el.plannerSeg.querySelectorAll<HTMLButtonElement>("button")) b.disabled = b.dataset.mode === "llm" && !hl.claude;
     this.refreshAiButton();
   }
 
   private refreshPlanner(): void {
     const mode = this.host.plannerMode;
-    const llm = mode === "llm" || (mode === "auto" && !!this.host.health?.claude);
+    const llm = mode === "llm" || (mode === "auto" && this.host.health.claude);
     this.el.plannerNote.textContent = llm
-      ? `LLM planner (${this.host.health?.plannerModel ?? "Claude"}) → strict schema → validator → up to 3 repair attempts.`
-      : "Offline parser → strict schema → validator. Add an API key on the server for the LLM planner.";
+      ? `LLM planner (${this.host.health.plannerModel}) → strict schema → validator → up to 3 repair attempts.`
+      : "Offline parser → strict schema → validator. Paste an Anthropic key (🧠 menu) for the LLM planner.";
     const trace = this.host.traces[0];
     renderIf(this.el.trace, JSON.stringify(trace ?? null), () => (trace ? [this.renderTrace(trace)] : [h("div.small.muted", "No mission yet. Pick a preset or write your own.")]));
   }
@@ -3004,7 +2999,7 @@ export class App {
     this.calib[engine] = { ...summarize(engine, [], threshold), running: 0 };
     this.calibVersion++;
     this.refreshTab();
-    // A few at a time: fast enough, and gentle on the server's rate limit.
+    // A few at a time: fast enough, and gentle on the API's rate limit.
     const queue = [...CASES];
     const worker = async () => {
       for (let c = queue.shift(); c; c = queue.shift()) {
@@ -3047,7 +3042,7 @@ export class App {
     );
     const health = this.host.health;
     const buttons = (["claude", "jev"] as const)
-      .filter((e) => health?.[e])
+      .filter((e) => health[e])
       .map((e) => h("button.btn.small", { disabled: this.calib[e]?.running !== undefined, on: { click: () => void this.runCalibration(e) } }, `Score ${e === "claude" ? "Claude" : "Jev"} (${CASES.length} calls)`));
     const canvas = h("canvas.calib-chart", { width: 520, height: 420 }) as HTMLCanvasElement;
     requestAnimationFrame(() => drawReliability(canvas, engines));
@@ -3065,7 +3060,7 @@ export class App {
           h("tr", h("th", "engine"), h("th", "acceptable"), h("th", "unsafe"), h("th", "conf. right / wrong"), h("th", { title: "Expected calibration error: 0 is perfect" }, "ECE"), h("th", { title: "Brier score: lower is better" }, "Brier"), h("th", "to operator"), h("th", "cost")),
           ...rows,
         ),
-        buttons.length ? h("div.actions", ...buttons) : h("p.small.muted", "Claude and Jev can be scored here when the server has their API keys."),
+        buttons.length ? h("div.actions", ...buttons) : h("p.small.muted", "Claude and Jev can be scored here once you paste their keys (🧠 menu)."),
       ),
       canvas,
     );

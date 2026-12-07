@@ -2,15 +2,29 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AiHost } from "../src/ai/host";
 import { planOffline } from "../src/ai/offlinePlanner";
 import { Simulation } from "../src/sim/simulation";
-import { extractDecision } from "../server/jev";
+import type { Remote } from "../src/ai/remote";
+import { extractDecision } from "../src/ai/remote/jev";
+import { RemoteError } from "../src/ai/remote/requests";
 
-const HEALTH = { claude: true, jev: false, plannerModel: "test-model", decisionModel: "test-model" };
+const USAGE = { model: "m", inputTokens: 1, outputTokens: 1, costUsd: 0.0001, latencyMs: 5 };
+const KEYS = { anthropic: "sk-ant-test", typesafe: "ts-test", expiresAt: Date.now() + 3_600_000 };
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+/** A fake remote: each call fails unless the test supplies that method. */
+function fake(parts: Partial<Remote>): Remote {
+  const no = async () => {
+    throw new RemoteError("not faked");
+  };
+  return { checkAnthropicKey: no, plan: no, decide: no, explain: no, report: no, ask: no, ...parts };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+/** A host with keys pasted. */
+function hostWith(sim: Simulation, remote: Remote): AiHost {
+  const host = new AiHost(sim, remote);
+  host.ownKeys = { ...KEYS };
+  return host;
+}
+
+afterEach(() => vi.restoreAllMocks());
 
 describe("AI host: planner repair loop", () => {
   it("feeds validator errors back and applies the repaired plan", async () => {
@@ -19,13 +33,17 @@ describe("AI host: planner repair loop", () => {
     // First answer: gravel to a dump that doesn't exist (schema error). Second: valid.
     const bad = { ...good, tasks: good.tasks.map((t) => (t.kind === "haul" ? { ...t, to: "moon" } : t)) };
     const bodies: Array<{ feedback: { errors: string[] } | null }> = [];
-    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
-      bodies.push(JSON.parse(String(init?.body)));
-      return jsonResponse({ plan: bodies.length === 1 ? bad : good, usage: { model: "m", inputTokens: 1, outputTokens: 1, costUsd: 0.0001, latencyMs: 5 } });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const host = new AiHost(sim);
-    host.health = HEALTH;
+    const keys: string[] = [];
+    const host = hostWith(
+      sim,
+      fake({
+        plan: async (req, key) => {
+          bodies.push(req);
+          keys.push(key);
+          return { plan: bodies.length === 1 ? bad : good, usage: USAGE };
+        },
+      }),
+    );
     const trace = await host.plan("haul some gravel");
     expect(trace.attempts.length).toBe(2);
     expect(trace.attempts[0]!.errors.length).toBeGreaterThan(0);
@@ -33,15 +51,14 @@ describe("AI host: planner repair loop", () => {
     expect(bodies[1]!.feedback?.errors.length).toBeGreaterThan(0);
     expect(trace.source).toBe("llm");
     expect(trace.costUsd).toBeCloseTo(0.0002);
+    expect(keys).toEqual(["sk-ant-test", "sk-ant-test"]);
     sim.step();
     expect(sim.mission?.id).toBe(trace.missionId);
   });
 
   it("falls back to the offline planner when the API fails", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ error: "no key" }, 503)));
     const sim = new Simulation({ seed: 1 });
-    const host = new AiHost(sim);
-    host.health = HEALTH;
+    const host = hostWith(sim, fake({ plan: async () => Promise.reject(new RemoteError("no key")) }));
     const trace = await host.plan("Haul 60 t of gravel from pile A to the crusher.");
     expect(trace.attempts[0]!.httpError).toContain("no key");
     expect(trace.source).toBe("offline");
@@ -49,10 +66,8 @@ describe("AI host: planner repair loop", () => {
   });
 
   it("gives up after three invalid LLM plans and uses the offline parser", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ plan: { summary: "x", tasks: [], noGoZones: [], notes: "" } })));
     const sim = new Simulation({ seed: 1 });
-    const host = new AiHost(sim);
-    host.health = HEALTH;
+    const host = hostWith(sim, fake({ plan: async () => ({ plan: { summary: "x", tasks: [], noGoZones: [], notes: "" }, usage: USAGE }) }));
     const trace = await host.plan("Haul 60 t of gravel from pile A to the crusher.");
     expect(trace.attempts.filter((a) => a.source === "llm").length).toBe(3);
     expect(trace.source).toBe("offline");
@@ -61,9 +76,8 @@ describe("AI host: planner repair loop", () => {
 
 describe("AI host: decisions", () => {
   it("uses the remote engine's typed answer and records the rules shadow", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ choice: "wait", confidence: 0.9, rationale: "remote", usage: { costUsd: 0.00001 } })));
     const sim = new Simulation({ seed: 2 });
-    const host = new AiHost(sim);
+    const host = hostWith(sim, fake({ decide: async (req) => ({ choice: req.options.includes("wait") ? "wait" : req.options[0]!, confidence: 0.9, rationale: "remote", usage: { ...USAGE, costUsd: 0.00001 } }) }));
     host.engine = "claude";
     sim.enqueue({ type: "spawnPerson", cell: { x: 9, y: 21 } });
     // Fabricate a request through the public path: run until a machine asks something.
@@ -85,9 +99,8 @@ describe("AI host: decisions", () => {
   });
 
   it("falls back to rules when the remote engine errors", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ error: "upstream down" }, 502)));
     const sim = new Simulation({ seed: 2 });
-    const host = new AiHost(sim);
+    const host = hostWith(sim, fake({ decide: async () => Promise.reject(new RemoteError("upstream down")) }));
     host.engine = "jev";
     const prompt = "Haul 60 t of gravel from pile A to the crusher.";
     sim.enqueue({ type: "applyPlan", missionId: "m", prompt, plan: planOffline(prompt, sim).plan, source: "offline" });

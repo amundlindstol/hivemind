@@ -6,7 +6,8 @@
  *    apply as a command. Falls back to the offline planner if the LLM is
  *    unavailable.
  *  - System 1 (decisions): each pending DecisionRequest goes to the selected
- *    engine. Remote engines time out to the rule engine. The rule engine also
+ *    engine. Remote engines (called straight from the browser with a
+ *    key pasted into the page) time out to the rule engine. The rule engine also
  *    runs in "shadow" on every request, so engines can be compared live.
  *
  * All AI output enters the simulation as commands, so runs stay replayable.
@@ -22,23 +23,24 @@ import { planOffline } from "./offlinePlanner";
 import { decideByRules } from "./providers/rules";
 import { type MissionPlan, makePlanSchema } from "./schema";
 import { validatePlan } from "./validator";
+import { DECISION_MODEL, PLANNER_MODEL } from "./remote/models";
+import { type Remote, browserRemote, withTimeout } from "./remote";
 
 export type PlannerMode = "auto" | "llm" | "offline";
 export type DecisionEngine = "rules" | "claude" | "jev";
 
+/** Which remote engines can run: those with a key pasted in this tab. */
 export interface Health {
   claude: boolean;
   jev: boolean;
   plannerModel: string;
   decisionModel: string;
-  /** The server accepts keys sent by the browser. */
-  ownKeys?: boolean;
 }
 
 /**
  * API keys pasted into this browser tab for a demo. They live in sessionStorage (this tab
- * only, gone when it closes) and are forgotten at `expiresAt`. They go to this site's own
- * server with each AI call, which uses them for that call and keeps nothing.
+ * only, gone when it closes) and are forgotten at `expiresAt`. The page sends them straight
+ * to Anthropic (and TypeSafe) with each AI call; there is no server of ours in between.
  */
 export interface OwnKeys {
   anthropic: string;
@@ -108,8 +110,6 @@ export interface EngineStats {
 const MAX_ATTEMPTS = 3;
 
 export class AiHost {
-  /** What the server has configured itself. */
-  serverHealth: Health | null = null;
   ownKeys: OwnKeys | null = loadOwnKeys();
   private forgetTimer: ReturnType<typeof setTimeout> | null = null;
   engine: DecisionEngine = "rules";
@@ -124,37 +124,30 @@ export class AiHost {
 
   constructor(
     private sim: Simulation,
-    private readonly apiBase = "/api",
+    private readonly remote: Remote = browserRemote,
   ) {
     this.scheduleForget();
   }
 
-  /** What can run: the server's own keys, or keys pasted in this tab. */
-  get health(): Health | null {
-    const h = this.serverHealth;
-    if (!h) return null;
+  /** What can run: the engines with a key pasted in this tab. */
+  get health(): Health {
     const k = this.ownKeys;
-    return { ...h, claude: h.claude || !!k?.anthropic, jev: h.jev || !!k?.typesafe };
-  }
-
-  set health(h: Health | null) {
-    this.serverHealth = h;
+    return { claude: !!k?.anthropic, jev: !!k?.typesafe, plannerModel: PLANNER_MODEL, decisionModel: DECISION_MODEL };
   }
 
   /**
    * Use keys pasted in the page for `minutes`. The Anthropic key is checked first (a free
-   * call); throws with the server's message if it's refused.
+   * call to Anthropic); throws with a readable message if it's refused.
    */
   async useOwnKeys(anthropic: string, typesafe: string, minutes: number): Promise<void> {
     anthropic = anthropic.trim();
     typesafe = typesafe.trim();
     if (!anthropic && !typesafe) throw new Error("Paste a key first.");
     if (anthropic) {
-      const r = await fetch(`${this.apiBase}/check-key`, { method: "POST", headers: { "content-type": "application/json", "x-anthropic-key": anthropic }, body: "{}", signal: AbortSignal.timeout(15_000) });
-      if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error ?? `HTTP ${r.status}`);
+      await withTimeout(this.remote.checkAnthropicKey(anthropic), 15_000);
     }
     this.ownKeys = { anthropic, typesafe, expiresAt: Date.now() + minutes * 60_000 };
-    sessionStorage.setItem(OWN_KEYS, JSON.stringify(this.ownKeys));
+    if (typeof sessionStorage !== "undefined") sessionStorage.setItem(OWN_KEYS, JSON.stringify(this.ownKeys));
     this.scheduleForget();
     this.emit();
   }
@@ -175,12 +168,11 @@ export class AiHost {
     this.forgetTimer = setTimeout(() => this.forgetOwnKeys(), Math.max(0, this.ownKeys.expiresAt - Date.now()));
   }
 
-  /** Request headers: JSON, plus any keys pasted in this tab. */
-  private headers(): Record<string, string> {
-    const h: Record<string, string> = { "content-type": "application/json" };
-    if (this.ownKeys?.anthropic) h["x-anthropic-key"] = this.ownKeys.anthropic;
-    if (this.ownKeys?.typesafe) h["x-typesafe-key"] = this.ownKeys.typesafe;
-    return h;
+  /** The pasted key for an engine, or a clear error. */
+  private keyFor(engine: "claude" | "jev"): string {
+    const key = engine === "jev" ? this.ownKeys?.typesafe : this.ownKeys?.anthropic;
+    if (!key) throw new Error(`no ${engine === "jev" ? "Jev" : "Anthropic"} key pasted`);
+    return key;
   }
 
   /** Swap the simulation (reset / replay) and drop in-flight work. */
@@ -191,17 +183,6 @@ export class AiHost {
 
   private emit(): void {
     for (const l of this.listeners) l();
-  }
-
-  async refreshHealth(): Promise<Health | null> {
-    try {
-      const r = await fetch(`${this.apiBase}/health`, { signal: AbortSignal.timeout(3000) });
-      this.serverHealth = r.ok ? ((await r.json()) as Health) : null;
-    } catch {
-      this.serverHealth = null;
-    }
-    this.emit();
-    return this.health;
   }
 
   // ------------------------------------------------------------- decisions
@@ -254,21 +235,14 @@ export class AiHost {
 
   /** One typed decision from a remote engine (Claude or Jev). Throws on any failure. */
   async askRemote(engine: "claude" | "jev", req: DecisionRequest, timeoutMs = 15_000): Promise<{ decision: Decision; costUsd: number }> {
-    const r = await fetch(`${this.apiBase}/decide`, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify({
-        provider: engine,
-        kind: req.kind,
-        question: req.question,
-        briefing: describeDecisionKind(req.kind),
-        options: req.options,
-        context: req.context,
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const body = (await r.json()) as { choice?: string; confidence?: number; rationale?: string; usage?: UsageInfo; error?: string };
-    if (!r.ok || !body.choice) throw new Error(body.error ?? `HTTP ${r.status}`);
+    const body = await withTimeout(
+      this.remote.decide(
+        { provider: engine, kind: req.kind, question: req.question, briefing: describeDecisionKind(req.kind), options: [...req.options], context: req.context },
+        this.keyFor(engine),
+      ),
+      timeoutMs,
+    );
+    if (!req.options.includes(body.choice)) throw new Error(`answer "${body.choice}" is not one of the options`);
     return { decision: { choice: body.choice, confidence: body.confidence ?? 0.5, rationale: body.rationale ?? "" }, costUsd: body.usage?.costUsd ?? 0 };
   }
 
@@ -290,16 +264,10 @@ export class AiHost {
   async explain(machineId: string, onUpdate: (e: Explanation & { note?: string; costUsd?: number }) => void): Promise<void> {
     const base = explainOffline(this.sim, machineId);
     onUpdate(base);
-    if (!this.health?.claude) return;
+    if (!this.health.claude) return;
     try {
-      const r = await fetch(`${this.apiBase}/explain`, {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify({ machineId, facts: base.facts.map((f) => f.text.slice(0, 500)).slice(0, 24) }),
-        signal: AbortSignal.timeout(15_000),
-      });
-      const body = (await r.json()) as { answer?: string; cites?: number[]; usage?: UsageInfo; error?: string };
-      if (!r.ok || !body.answer) throw new Error(body.error ?? `HTTP ${r.status}`);
+      const body = await withTimeout(this.remote.explain({ machineId, facts: base.facts.map((f) => f.text.slice(0, 500)).slice(0, 24) }, this.keyFor("claude")), 15_000);
+      if (!body.answer) throw new Error("no answer");
       onUpdate({ ...base, answer: body.answer, cites: body.cites ?? [], source: "llm", costUsd: body.usage?.costUsd ?? 0 });
     } catch (e) {
       onUpdate({ ...base, note: `Claude unavailable (${e instanceof Error ? e.message : String(e)}); template answer.` });
@@ -313,18 +281,11 @@ export class AiHost {
    */
   async report(onUpdate: (r: ShiftReport & { note?: string; costUsd?: number; pending?: boolean }) => void): Promise<void> {
     const base = templateReport(this.sim);
-    const useLlm = !!this.health?.claude;
+    const useLlm = !!this.health.claude;
     onUpdate({ ...base, pending: useLlm });
     if (!useLlm) return;
     try {
-      const r = await fetch(`${this.apiBase}/report`, {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify({ facts: base.facts.map((f) => f.slice(0, 600)).slice(0, 80) }),
-        signal: AbortSignal.timeout(45_000),
-      });
-      const body = (await r.json()) as { sections?: ReportSection[]; usage?: UsageInfo; error?: string };
-      if (!r.ok || !body.sections) throw new Error(body.error ?? `HTTP ${r.status}`);
+      const body: { sections: ReportSection[]; usage?: UsageInfo } = await withTimeout(this.remote.report({ facts: base.facts.map((f) => f.slice(0, 600)).slice(0, 80) }, this.keyFor("claude")), 45_000);
       const checked = checkReport(body.sections, base.facts);
       if (!checked.sections.length) throw new Error("no sentence passed the fact check");
       onUpdate({ facts: base.facts, sections: checked.sections, dropped: checked.dropped, source: "llm", costUsd: body.usage?.costUsd ?? 0 });
@@ -342,18 +303,14 @@ export class AiHost {
   async ask(question: string, onUpdate: (a: AskAnswer) => void): Promise<void> {
     const facts = askFacts(this.sim);
     const base = searchAnswer(question, facts);
-    const useLlm = !!this.health?.claude;
+    const useLlm = !!this.health.claude;
     onUpdate({ ...base, pending: useLlm });
     if (!useLlm) return;
     try {
-      const r = await fetch(`${this.apiBase}/ask`, {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify({ question: question.slice(0, 300), facts: facts.map((f) => f.text) }),
-        signal: AbortSignal.timeout(30_000),
-      });
-      const body = (await r.json()) as { answerable?: boolean; sentences?: ReportSentence[]; usage?: UsageInfo; error?: string };
-      if (!r.ok || !body.sentences) throw new Error(body.error ?? `HTTP ${r.status}`);
+      const body: { answerable: boolean; sentences: ReportSentence[]; usage?: UsageInfo } = await withTimeout(
+        this.remote.ask({ question: question.slice(0, 300), facts: facts.map((f) => f.text) }, this.keyFor("claude")),
+        30_000,
+      );
       const checked = checkAnswer(question, body.sentences, facts, body.answerable === false);
       if (!checked.unanswered || body.answerable === false) onUpdate({ ...checked, costUsd: body.usage?.costUsd ?? 0 });
       else onUpdate({ ...base, dropped: checked.dropped, note: "No sentence of Claude's answer passed the fact check; showing the matching log entries." });
@@ -374,7 +331,7 @@ export class AiHost {
     this.traces.unshift(trace);
     this.emit();
     const sim = this.sim;
-    const useLlm = this.plannerMode === "llm" || (this.plannerMode === "auto" && !!this.health?.claude);
+    const useLlm = this.plannerMode === "llm" || (this.plannerMode === "auto" && !!this.health.claude);
 
     if (useLlm) {
       let feedback: { previousPlan: string; errors: string[] } | null = null;
@@ -383,14 +340,8 @@ export class AiHost {
         trace.attempts.push(attempt);
         this.emit();
         try {
-          const r = await fetch(`${this.apiBase}/plan`, {
-            method: "POST",
-            headers: this.headers(),
-            body: JSON.stringify({ prompt, brief: buildBrief(sim), feedback }),
-            signal: AbortSignal.timeout(45_000),
-          });
-          const body = (await r.json()) as { plan?: unknown; usage?: UsageInfo; error?: string };
-          if (!r.ok || !body.plan) throw new Error(body.error ?? `HTTP ${r.status}`);
+          const body = await withTimeout(this.remote.plan({ prompt, brief: buildBrief(sim), feedback }, this.keyFor("claude")), 45_000);
+          if (!body.plan) throw new Error("no plan returned");
           attempt.plan = body.plan;
           attempt.usage = body.usage ?? null;
           trace.costUsd += body.usage?.costUsd ?? 0;
@@ -436,7 +387,7 @@ export class AiHost {
   applyPlan(trace: PlannerTrace, plan: MissionPlan, note = ""): string {
     const missionId = `M${this.missionCounter++}`;
     trace.missionId = missionId;
-    const source = trace.source === "llm" ? `LLM ${this.health?.plannerModel ?? ""}`.trim() : "offline parser";
+    const source = trace.source === "llm" ? `LLM ${this.health.plannerModel}` : "offline parser";
     this.sim.enqueue({ type: "applyPlan", missionId, prompt: trace.prompt, plan, source: note ? `${source}, ${note}` : source });
     this.emit();
     return missionId;
