@@ -66,7 +66,7 @@ directly (the API allows this when a request opts in to direct browser access), 
 key goes nowhere else. Claude then plans missions (`claude-haiku-5-5`), can answer the
 machines' questions, and words "Why?", the shift report and Ask. Use a key with a spend
 limit and revoke it afterwards. A TypeSafe AI key turns on Jev as a decision engine;
-**the request format in `src/ai/remote/jev.ts` is unverified** (see QUESTIONS.md), and
+**the request format in `src/ai/remote/jev.ts` is unverified**, and
 if TypeSafe's API doesn't accept calls from a web page, decisions fall back to rules.
 
 ### Publishing it (GitHub Pages)

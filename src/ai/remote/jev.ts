@@ -4,7 +4,7 @@
  * UNVERIFIED: the request/response shape below is inferred from public
  * write-ups (typed queries against a state, structured values with a
  * confidence). It is isolated here so it can be corrected against the real
- * docs without touching anything else. See QUESTIONS.md.
+ * docs without touching anything else.
  *
  * Called straight from the browser with the visitor's own key. If TypeSafe's API doesn't
  * allow calls from a web page (CORS), the call fails and the rule engine answers instead.
