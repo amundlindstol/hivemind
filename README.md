@@ -85,7 +85,10 @@ published site itself is public either way.)
   rings are what the fleet believes), the safety layer stop machines, and a decision
   after a few seconds stopped.
 - **Rockfall tool:** block the north road. The first truck to see it asks whether to
-  reroute or request clearing; the excavator gets a new task.
+  reroute or request clearing; the excavator gets a new task. It digs the rock into a
+  truck, which carries it to the spoil dump, and the road opens cell by cell. If no
+  truck can get there, the excavator carries the rock off the road itself, bucket by
+  bucket, and leaves a heap on open ground.
 - **Breakdown tool:** break a truck mid-trip; its work goes back to the auction.
   Break the excavator during a clear task and the task says it's stalled until you
   repair it.

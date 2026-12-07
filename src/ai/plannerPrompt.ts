@@ -77,7 +77,7 @@ Current mission: ${brief.activeMission ?? "none"} (a new plan replaces it).
 
 Site facts:
 ${SITE_FACTS[brief.layout === "mine" ? "mine" : "quarry"]}
-- Haul trucks carry 30 t per trip. Loaders load trucks at the piles; the excavator clears blockages and can load if no loader is free.
+- Haul trucks carry 30 t per trip. Loaders load trucks at the piles; the excavator clears blockages (digging the rock into a truck, which takes it to the spoil dump, so a clear task borrows one truck at a time) and can load if no loader is free.
 - The survey drone sweeps a zone and keeps the shared map fresh.
 
 Planning rules:

@@ -87,6 +87,28 @@ export interface ClearTargetState {
   def: ClearTargetDef;
   cleared: boolean;
   dynamic: boolean;
+  /** Tonnes of rock still to dig out, and how much there was. */
+  rock: number;
+  total: number;
+  /** No truck could reach the excavator: it carries the rock off the road itself, bucket by bucket. */
+  sideCast: boolean;
+  /** The heap it is piling on, and the tonnes on it so far. */
+  heap: Cell | null;
+  heapFill: number;
+  /** Ticks the excavator has waited at the face with no truck able to come. */
+  noTruckTicks: number;
+}
+
+/** Rock in one cell of a rockfall or debris: about a quarter of a truckload. */
+export const DEBRIS_TONNES_PER_CELL = 7;
+/** One bucket of rock from the face to the truck. */
+const DEBRIS_CYCLE_S = 6;
+/** How long an excavator waits for a truck that none can reach before piling the rock aside. */
+const SIDE_CAST_AFTER_TICKS = 300;
+
+function clearTargetState(def: ClearTargetDef, dynamic: boolean): ClearTargetState {
+  const total = def.cells.length * DEBRIS_TONNES_PER_CELL;
+  return { def, cleared: false, dynamic, rock: total, total, sideCast: false, noTruckTicks: 0, heap: null, heapFill: 0 };
 }
 
 /**
@@ -176,6 +198,8 @@ export class Simulation {
   private readonly routeStallCache = new Map<string, string | null>();
   /** User-placed debris: cell key -> original terrain (truth only, until perceived). */
   readonly placedDebris = new Map<number, Terrain>();
+  /** Cells where an excavator piled rock beside the road because no truck could come. */
+  readonly spoilHeaps = new Set<number>();
 
   private pending: Command[] = [];
   private noGo = new Set<number>();
@@ -225,7 +249,7 @@ export class Simulation {
     }
     this.piles = this.site.piles.map((def) => ({ def, tonnes: def.tonnes, initialTonnes: def.tonnes, servedBy: null }));
     this.dumps = this.site.dumps.map((def) => ({ def, received: { gravel: 0, sand: 0, rock: 0 } }));
-    this.clearTargets = this.site.clearTargets.map((def) => ({ def, cleared: false, dynamic: false }));
+    this.clearTargets = this.site.clearTargets.map((def) => clearTargetState(def, false));
 
     const fleet = opts.fleet ?? DEFAULT_FLEET;
     const groundSpots = [...this.site.parking];
@@ -576,6 +600,7 @@ export class Simulation {
           t.status = "failed";
           t.note = "unknown target";
         } else if (target.cleared) this.finishTask(t, "cleared");
+        else t.progress = 1 - target.rock / target.total;
       } else if (spec.kind === "park") {
         const others = this.tasks.filter((o) => o !== t && !terminal(o.status));
         const allParked = this.machines.every(
@@ -754,7 +779,7 @@ export class Simulation {
     // 1) Clear tasks -> excavator.
     for (const t of open) {
       if (t.spec.kind !== "clear") continue;
-      if (this.machines.some((m) => jobTaskId(m.job) === t.spec.id)) continue;
+      if (this.machines.some((m) => m.job?.type === "clear" && m.job.taskId === t.spec.id)) continue;
       const target = this.clearTarget(t.spec.target);
       if (!target || target.cleared) continue;
       if (this.blastCells.has(cellKey(target.def.workSpot.x, target.def.workSpot.y))) continue;
@@ -775,10 +800,13 @@ export class Simulation {
       }
       if (exc.job) this.abortJob(exc, "reassigned to clearing");
       t.note = "";
-      exc.job = { type: "clear", taskId: t.spec.id, targetId: target.def.id, phase: "to_spot", progress: 0 };
+      exc.job = { type: "clear", taskId: t.spec.id, targetId: target.def.id, phase: "to_spot", progress: 1 - target.rock / target.total, timer: 0 };
       exc.thought = `Assigned to clear ${target.def.name}.`;
       this.log("auction", `${exc.name} assigned to ${t.spec.id} (${target.def.name}).`, exc.id);
     }
+
+    // 1b) A truck to carry the rock away from each excavator that is clearing, before any haul trip.
+    this.assignMuckTrucks();
 
     // 2) Survey tasks -> drone.
     for (const t of open) {
@@ -954,7 +982,7 @@ export class Simulation {
 
   private disposeLeftover(tr: Machine): void {
     const load = tr.load!;
-    const dump = this.dumps.find((d) => d.def.accepts.includes(load.material)) ?? this.dumps[0]!;
+    const dump = load.debris ? this.spoilDump() : (this.dumps.find((d) => d.def.accepts.includes(load.material)) ?? this.dumps[0]!);
     tr.job = { type: "dispose", dumpId: dump.def.id, phase: "to_dump", timer: 0 };
     tr.thought = `Carrying ${load.tonnes.toFixed(0)} t from an aborted trip; tipping it at ${dump.def.name}.`;
   }
@@ -1131,6 +1159,8 @@ export class Simulation {
         return this.runServe(m, job);
       case "clear":
         return this.runClear(m, job);
+      case "muck":
+        return this.runMuck(m, job);
       case "survey":
       case "patrol":
         return this.runFlight(m, job);
@@ -1549,27 +1579,360 @@ export class Simulation {
       }
       return true;
     }
-    m.state = "digging";
+    // Digging: bucket by bucket into a truck, which carries the rock to the spoil dump.
+    if (target.sideCast && (job.carry || (job.held ?? 0) > 0)) return this.carryRock(m, job, target);
     m.speed = 0;
-    const center = centroid(target.def.cells);
+    const rockCells = target.def.cells.filter((c) => this.truth.get(c.x, c.y) === Terrain.Rock);
+    const center = centroid(rockCells.length ? rockCells : target.def.cells);
+    const truck = this.muckTruckAt(m, target);
+    if (!truck && !target.sideCast) {
+      // No truck under the bucket yet: break up the rock at the face meanwhile.
+      m.state = "waiting_load";
+      job.timer = 0;
+      this.turnToward(m, center, 2);
+      const cyc = (this.tick % 60) / 60;
+      m.art.arm = 0.4 + 0.3 * Math.sin(cyc * Math.PI * 2);
+      m.art.bucket = 0.3 + 0.3 * Math.sin(cyc * Math.PI * 2 + 1);
+      m.art.swing += (0 - m.art.swing) * 0.1;
+      const coming = this.machines.find((t) => t.job?.type === "muck" && t.job.targetId === target.def.id && (t.job.phase === "to_exc" || t.job.phase === "loading"));
+      m.thought = coming ? `Breaking up the rock while ${coming.id} comes to carry it away.` : `Waiting for a truck to carry the rock from ${target.def.name} to the spoil dump.`;
+      return true;
+    }
+    m.state = "digging";
+    if (truck) truck.state = "loading";
+    const cycle = Math.round(DEBRIS_CYCLE_S * TICK_HZ);
+    job.timer++;
+    const phase = job.timer / cycle;
+    // Scoop at the face, swing round, tip into the truck.
     this.turnToward(m, center, 2);
-    const seconds = 6 * target.def.cells.length;
-    job.progress += DT / seconds;
-    const cyc = (this.tick % 60) / 60;
-    m.art.arm = 0.4 + 0.4 * Math.sin(cyc * Math.PI * 2);
-    m.art.bucket = cyc < 0.5 ? cyc * 2 : 2 - cyc * 2;
-    m.art.swing = 0.5 + 0.5 * Math.sin(cyc * Math.PI * 2 + 1);
-    if (job.progress >= 1) {
-      for (const c of target.def.cells) {
-        this.truth.set(c.x, c.y, target.def.restoreTo);
-        this.placedDebris.delete(cellKey(c.x, c.y));
+    m.art.swing += ((phase < 0.45 || !truck ? 0 : 1) - m.art.swing) * 0.15;
+    m.art.arm = phase < 0.45 ? 0.2 + phase : 0.9 - (phase - 0.45) * 0.5;
+    m.art.bucket = phase < 0.45 ? Math.min(1, phase * 2.2) : truck ? Math.max(0, 1 - (phase - 0.75) * 4) : 1;
+    m.thought = truck
+      ? `Loading rock from ${target.def.name} into ${truck.id} (${(truck.load?.tonnes ?? 0).toFixed(0)} t).`
+      : `No truck can reach me: carrying the rock from ${target.def.name} off the road myself.`;
+    if (job.timer < cycle) return true;
+    job.timer = 0;
+    const room = truck ? truck.spec.capacity - (truck.load?.tonnes ?? 0) : Infinity;
+    const scoop = Math.max(0, Math.min(m.spec.capacity, target.rock, room));
+    target.rock -= scoop;
+    job.progress = 1 - target.rock / target.total;
+    m.stats.tonnes += scoop;
+    if (truck) truck.load = { material: "rock", tonnes: (truck.load?.tonnes ?? 0) + scoop, debris: true };
+    else job.held = scoop;
+    this.digOut(m, target);
+    if (target.rock <= 0.01) target.rock = 0;
+    if (target.rock === 0 && !(job.held ?? 0)) this.finishClearing(m, target);
+    return true;
+  }
+
+  private finishClearing(m: Machine, target: ClearTargetState): void {
+    target.cleared = true;
+    m.job = null;
+    m.art.swing = 0;
+    m.thought = `${target.def.name} cleared. Route open.`;
+    this.log("task", `${m.name} cleared ${target.def.name}; route reopened for the fleet.`, m.id);
+  }
+
+  /**
+   * No truck can come: drive the bucketful to a heap on open ground off the road, tip it, and
+   * come back for the next. Slow, but the road opens and the rock goes somewhere real.
+   */
+  private carryRock(m: Machine, job: Extract<Job, { type: "clear" }>, target: ClearTargetState): boolean {
+    m.art.bucket = 1;
+    if (!job.carry) {
+      const heap = this.heapSpot(m, target);
+      if (!heap) {
+        m.state = "waiting_load";
+        m.speed = 0;
+        m.thought = `No open ground near ${target.def.name} to put the rock; waiting for a truck.`;
+        if (this.tick % 100 === 0) {
+          target.sideCast = false;
+          target.noTruckTicks = 0;
+        }
+        return true;
       }
-      this.world.clearCells(target.def.cells, target.def.restoreTo);
-      target.cleared = true;
+      job.carry = { ...heap, back: false };
+      this.log("task", `${m.name} carrying ${(job.held ?? 0).toFixed(0)} t of rock from ${target.def.name} to (${heap.heap.x},${heap.heap.y}), off the road.`, m.id);
+    }
+    const c = job.carry;
+    if (!c.back) {
+      const r = this.drive(m, c.stand);
+      m.thought = `No truck can reach me: carrying ${(job.held ?? 0).toFixed(0)} t of rock from ${target.def.name} off the road.`;
+      if (r === "nopath" && m.waitTicks % 50 === 0) job.carry = null;
+      if (r !== "arrived") return true;
+      // Tip it on the heap (the heap cell may have been taken meanwhile: pick another).
+      const k = cellKey(c.heap.x, c.heap.y);
+      if (!this.spoilHeaps.has(k) && (this.traffic.ownerOf(c.heap.x, c.heap.y) || this.machines.some((o) => !o.spec.flies && o.cell.x === c.heap.x && o.cell.y === c.heap.y))) {
+        job.carry = null;
+        return true;
+      }
+      this.turnToward(m, cellCenter(c.heap), 3);
+      m.state = "dumping";
+      m.speed = 0;
+      job.timer++;
+      m.art.arm = 0.6;
+      m.art.bucket = Math.max(0, 1 - job.timer / 20);
+      if (job.timer < 20) return true;
+      job.timer = 0;
+      if (!this.spoilHeaps.has(k)) {
+        this.truth.set(c.heap.x, c.heap.y, Terrain.Rock);
+        this.world.known.set(c.heap.x, c.heap.y, Terrain.Rock);
+        this.world.version++;
+        this.spoilHeaps.add(k);
+        target.heap = c.heap;
+        target.heapFill = 0;
+      }
+      target.heapFill += job.held ?? 0;
+      if (target.heapFill >= DEBRIS_TONNES_PER_CELL - 0.01) target.heap = null;
+      job.held = 0;
+      c.back = true;
+    }
+    if (target.rock === 0) {
+      this.finishClearing(m, target);
+      return true;
+    }
+    const r = this.drive(m, target.def.workSpot);
+    m.thought = `Going back to ${target.def.name} for the next bucket of rock.`;
+    if (r === "arrived") job.carry = null;
+    else if (r === "nopath" && this.moveWorkSpot(m, target)) m.thought = `Working ${target.def.name} from (${target.def.workSpot.x},${target.def.workSpot.y}) instead.`;
+    return true;
+  }
+
+  /** The truck under this excavator's bucket for a clearing job, if one stands ready with room. */
+  private muckTruckAt(exc: Machine, target: ClearTargetState): Machine | undefined {
+    return this.machines.find(
+      (t) =>
+        t.job?.type === "muck" &&
+        t.job.targetId === target.def.id &&
+        t.job.phase === "loading" &&
+        t.cell.x === t.job.spot.x &&
+        t.cell.y === t.job.spot.y &&
+        Math.max(Math.abs(t.cell.x - exc.cell.x), Math.abs(t.cell.y - exc.cell.y)) <= 2 &&
+        (t.load?.tonnes ?? 0) < t.spec.capacity - 0.01,
+    );
+  }
+
+  /** Open up the cells whose rock has been dug out, nearest the excavator first. */
+  private digOut(m: Machine, target: ClearTargetState): void {
+    const left = target.def.cells
+      .filter((c) => this.truth.get(c.x, c.y) === Terrain.Rock)
+      .sort((a, b) => Math.hypot(a.x - m.cell.x, a.y - m.cell.y) - Math.hypot(b.x - m.cell.x, b.y - m.cell.y) || a.y - b.y || a.x - b.x);
+    const keep = target.rock <= 0.01 ? 0 : Math.ceil(target.rock / DEBRIS_TONNES_PER_CELL - 1e-6);
+    const open = left.slice(0, Math.max(0, left.length - keep));
+    if (!open.length) return;
+    for (const c of open) {
+      this.truth.set(c.x, c.y, target.def.restoreTo);
+      this.placedDebris.delete(cellKey(c.x, c.y));
+    }
+    this.world.clearCells(open, target.def.restoreTo);
+  }
+
+  /**
+   * Where to pile rock when no truck can come: the heap already started, or the nearest cell
+   * of open ground or pit floor the excavator can drive next to. Never road, a ramp, anyone's
+   * work, loading or parking spot, or a cell someone stands on. Returns the heap and where to
+   * stand to tip onto it.
+   */
+  private heapSpot(m: Machine, target: ClearTargetState): { heap: Cell; stand: Cell } | null {
+    const reserved = new Set<number>();
+    const add = (c: Cell) => reserved.add(cellKey(c.x, c.y));
+    for (const p of this.site.piles) [p.loaderSpot, p.truckSpot, ...p.altTruckSpots].forEach(add);
+    for (const d of this.site.dumps) add(d.dumpSpot);
+    for (const t of this.clearTargets) if (!t.cleared) [t.def.workSpot, ...t.def.cells].forEach(add);
+    for (const c of this.site.corridors) c.cells.forEach(add);
+    for (const k of this.corridorMouths) reserved.add(k);
+    [...this.site.parking, ...this.site.fuelBay, this.site.serviceBay].forEach(add);
+    const usable = (c: Cell) => {
+      const k = cellKey(c.x, c.y);
+      if (!this.truth.inBounds(c.x, c.y) || reserved.has(k) || this.placedDebris.has(k) || this.noGoHas(k) || this.blastCells.has(k)) return false;
+      const t = this.truth.get(c.x, c.y);
+      if (t !== Terrain.Ground && t !== Terrain.PitFloor) return false;
+      return !this.traffic.ownerOf(c.x, c.y) && !this.machines.some((o) => !o.spec.flies && o.cell.x === c.x && o.cell.y === c.y);
+    };
+    // Breadth-first over the drivable map from the excavator, up to 30 cells out.
+    const start = m.cell;
+    const seen = new Set<number>([cellKey(start.x, start.y)]);
+    let frontier: Cell[] = [start];
+    const heapNow = target.heap;
+    for (let depth = 0; depth < 30 && frontier.length; depth++) {
+      const next: Cell[] = [];
+      for (const c of frontier) {
+        for (const [dx, dy] of NEIGHBORS8) {
+          const n = { x: c.x + dx, y: c.y + dy };
+          if (heapNow && n.x === heapNow.x && n.y === heapNow.y && this.spoilHeaps.has(cellKey(n.x, n.y))) return { heap: n, stand: c };
+          if (!heapNow && usable(n)) return { heap: n, stand: c };
+        }
+        for (const [dx, dy] of NEIGHBORS8) {
+          const n = { x: c.x + dx, y: c.y + dy };
+          const k = cellKey(n.x, n.y);
+          if (seen.has(k) || !this.world.believedPassable(n.x, n.y) || this.noGoHas(k)) continue;
+          seen.add(k);
+          next.push(n);
+        }
+      }
+      frontier = next;
+    }
+    if (heapNow) {
+      target.heap = null; // can't get back to it: start another
+      return this.heapSpot(m, target);
+    }
+    return null;
+  }
+
+  /**
+   * Each excavator digging out a rockfall gets one truck at a time to carry the rock to the
+   * spoil dump: the nearest free truck that can reach a spot beside it. Only once the excavator
+   * is at the face: a truck sent earlier could park in its way on a one-lane ramp. If no
+   * truck in the fleet could come at all (all broken, cut off), after a while the excavator
+   * piles the rock beside the road instead, so a road is never blocked for want of a truck.
+   */
+  private assignMuckTrucks(): void {
+    for (const exc of this.machines) {
+      const j = exc.job;
+      if (j?.type !== "clear") continue;
+      const target = this.clearTarget(j.targetId);
+      if (!target || target.cleared || target.rock <= 0.01 || j.phase !== "digging") continue;
+      const busy = this.machines.some((t) => t.job?.type === "muck" && t.job.targetId === target.def.id && (t.job.phase === "to_exc" || t.job.phase === "loading"));
+      if (busy) {
+        target.noTruckTicks = 0;
+        continue;
+      }
+      const from = exc.cell;
+      let best: { truck: Machine; spot: Cell; cost: number } | null = null;
+      for (const tr of this.machines) {
+        if (tr.kind !== "truck" || tr.load) continue;
+        // A free truck, or an empty one still on its way to a pile (its trip goes back to the
+        // auction): a rockfall usually holds up the hauling anyway, so it comes first.
+        const preempt = !this.isAvailable(tr);
+        if (preempt && !(tr.job?.type === "haul" && tr.job.phase === "to_pile" && !this.offline(tr) && !tr.pendingDecision && !tr.stay && !this.needsUpkeep(tr))) continue;
+        const spot = this.muckSpot(tr, from, target);
+        if (!spot) continue;
+        const cost = this.cost(tr.cell, spot) + (preempt ? 15 : 0);
+        if (!best || cost < best.cost || (cost === best.cost && tr.id < best.truck.id)) best = { truck: tr, spot, cost };
+      }
+      if (best) {
+        if (best.truck.job) this.abortJob(best.truck, `called to carry rock from ${target.def.name}`);
+        const dump = this.spoilDump();
+        best.truck.job = { type: "muck", taskId: j.taskId, targetId: target.def.id, dumpId: dump.def.id, phase: "to_exc", spot: best.spot, timer: 0 };
+        best.truck.thought = `Sent to ${exc.id} to carry rock from ${target.def.name} to ${dump.def.name}.`;
+        this.log("auction", `${best.truck.id} assigned to carry rock from ${target.def.name} to ${dump.def.name}.`, best.truck.id);
+        target.noTruckTicks = 0;
+        continue;
+      }
+      if (target.sideCast) continue;
+      // Busy trucks will come after their trip. Side-cast only if no truck could ever come.
+      // (A loaded truck counts only if it can get rid of its load first.)
+      const couldCome = this.machines.some((tr) => {
+        if (tr.kind !== "truck" || tr.broken || this.offline(tr) || tr.manual) return false;
+        const dest = tr.load ? this.jobDestination(tr) : null;
+        if (tr.load && (!dest || !Number.isFinite(this.cost(tr.cell, dest)))) return false;
+        return this.muckSpot(tr, from, target) !== null;
+      });
+      if (couldCome) {
+        target.noTruckTicks = 0;
+        continue;
+      }
+      target.noTruckTicks += 10; // the auction runs every 10 ticks
+      if (target.noTruckTicks >= SIDE_CAST_AFTER_TICKS) {
+        target.sideCast = true;
+        this.log("task", `No truck can reach ${exc.name} at ${target.def.name}: it carries the rock off the road itself, bucket by bucket.`, exc.id);
+      }
+    }
+  }
+
+  /** Where a truck can stand to be loaded beside an excavator at `at`: free, passable, reachable. */
+  private muckSpot(tr: Machine, at: Cell, target: ClearTargetState): Cell | null {
+    let best: Cell | null = null;
+    let bestCost = Infinity;
+    for (let dy = -2; dy <= 2; dy++)
+      for (let dx = -2; dx <= 2; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const c = { x: at.x + dx, y: at.y + dy };
+        const k = cellKey(c.x, c.y);
+        if (!this.world.known.inBounds(c.x, c.y) || !this.world.believedPassable(c.x, c.y) || this.noGoHas(k) || this.blastCells.has(k)) continue;
+        if (target.def.cells.some((d) => d.x === c.x && d.y === c.y)) continue;
+        if (this.machines.some((o) => o !== tr && (o.broken || this.offline(o)) && o.cell.x === c.x && o.cell.y === c.y)) continue;
+        if (this.machines.some((o) => o !== tr && o.job?.type === "muck" && o.job.spot.x === c.x && o.job.spot.y === c.y)) continue;
+        const cost = this.cost(tr.cell, c) + (Math.abs(dx) === 2 || Math.abs(dy) === 2 ? 1 : 0);
+        if (cost < bestCost) {
+          best = c;
+          bestCost = cost;
+        }
+      }
+    return Number.isFinite(bestCost) ? best : null;
+  }
+
+  private spoilDump(): DumpState {
+    return this.dumps.find((d) => d.def.id === "spoil") ?? this.dumps.find((d) => d.def.accepts.includes("rock")) ?? this.dumps[0]!;
+  }
+
+  /** A truck on a clearing job: to the excavator, loaded bucket by bucket, then to the spoil dump. */
+  private runMuck(m: Machine, job: Extract<Job, { type: "muck" }>): boolean {
+    const target = this.clearTarget(job.targetId);
+    const exc = this.machines.find((x) => x.job?.type === "clear" && x.job.targetId === job.targetId);
+    const dump = this.dump(job.dumpId)!;
+    if (job.phase === "to_exc" || job.phase === "loading") {
+      const loaded = m.load?.tonnes ?? 0;
+      const done = !target || target.cleared || target.rock <= 0.01 || !exc;
+      if (loaded >= m.spec.capacity - 0.01 || (done && loaded > 0)) {
+        job.phase = "to_dump";
+        m.thought = `Loaded ${loaded.toFixed(0)} t of rock from ${target?.def.name ?? "the rockfall"}; taking it to ${dump.def.name}.`;
+        return true;
+      }
+      if (done) {
+        m.job = null;
+        m.thought = exc || !target || target.cleared ? "The rock is all gone; nothing to carry." : "The excavator was called away; standing by.";
+        return false;
+      }
+      if (job.phase === "to_exc") {
+        // The excavator may have moved to another work spot: stand where it can reach.
+        if (exc.job?.type === "clear" && exc.job.phase === "digging" && Math.max(Math.abs(job.spot.x - exc.cell.x), Math.abs(job.spot.y - exc.cell.y)) > 2) {
+          const spot = this.muckSpot(m, exc.cell, target);
+          if (spot) job.spot = spot;
+        }
+        const r = this.drive(m, job.spot);
+        if (r === "arrived") {
+          job.phase = "loading";
+          m.thought = `Beside ${exc.id}, waiting for rock.`;
+        } else if (r === "nopath" && m.waitTicks % 50 === 0) {
+          const spot = this.muckSpot(m, exc.cell, target);
+          if (spot) job.spot = spot;
+          else {
+            this.abortJob(m, `no way to reach ${exc.id}`);
+            return false;
+          }
+        }
+        return true;
+      }
+      m.speed = 0;
+      if (m.state !== "loading") m.state = "waiting_load";
+      return true;
+    }
+    if (job.phase === "to_dump") {
+      if (this.drive(m, dump.def.dumpSpot) === "arrived") {
+        job.phase = "dumping";
+        job.timer = Math.round(m.spec.cycleSeconds * TICK_HZ);
+        m.thought = `Tipping the rock at ${dump.def.name}.`;
+      }
+      return true;
+    }
+    m.state = "dumping";
+    m.speed = 0;
+    const total = Math.round(m.spec.cycleSeconds * TICK_HZ);
+    job.timer--;
+    m.art.bed = Math.sin(Math.min(1, 1 - job.timer / total) * Math.PI);
+    if (job.timer <= 0) {
+      const load = m.load;
+      m.art.bed = 0;
+      if (load) {
+        dump.received.rock += load.tonnes;
+        m.stats.trips++;
+        this.log("task", `${m.id} tipped ${load.tonnes.toFixed(0)} t of rock from ${target?.def.name ?? "a rockfall"} at ${dump.def.name}.`, m.id);
+      }
+      m.load = null;
       m.job = null;
-      m.art.swing = 0;
-      m.thought = `${target.def.name} cleared. Route open.`;
-      this.log("task", `${m.name} cleared ${target.def.name}; route reopened for the fleet.`, m.id);
+      m.thought = "Rock tipped. Ready for the next job.";
     }
     return true;
   }
@@ -2425,11 +2788,7 @@ export class Simulation {
       }
       const id = `debris-${this.nextDebrisTarget++}`;
       const restore = this.placedDebris.get(cellKey(cells[0]!.x, cells[0]!.y)) ?? Terrain.Road;
-      target = {
-        def: { id, name: `Debris ${id.split("-")[1]} at (${cells[0]!.x},${cells[0]!.y})`, cells, restoreTo: restore, workSpot },
-        cleared: false,
-        dynamic: true,
-      };
+      target = clearTargetState({ id, name: `Debris ${id.split("-")[1]} at (${cells[0]!.x},${cells[0]!.y})`, cells, restoreTo: restore, workSpot }, true);
       this.clearTargets.push(target);
     }
     const id = target.def.id;
@@ -3249,7 +3608,9 @@ export class Simulation {
       case "serve":
         return j.spot;
       case "clear":
-        return this.clearTarget(j.targetId)!.def.workSpot;
+        return j.carry && !j.carry.back ? j.carry.stand : this.clearTarget(j.targetId)!.def.workSpot;
+      case "muck":
+        return j.phase === "to_exc" || j.phase === "loading" ? j.spot : this.dump(j.dumpId)!.def.dumpSpot;
       case "park":
         return j.spot;
       case "refuel":
@@ -3635,13 +3996,9 @@ export class Simulation {
       return;
     }
     const id = `cut-${this.nextDebrisTarget++}`;
-    this.clearTargets.push({
-      def: { id, name: `Road cut at (${cells[0]!.x},${cells[0]!.y})`, cells, restoreTo: Terrain.Road, workSpot },
-      cleared: false,
-      dynamic: true,
-    });
+    this.clearTargets.push(clearTargetState({ id, name: `Road cut at (${cells[0]!.x},${cells[0]!.y})`, cells, restoreTo: Terrain.Road, workSpot }, true));
     this.addTask({ id: `clear-${id}`, kind: "clear", target: id, dependsOn: [] }, "road drawn through rock");
-    this.log("plan", `Road through rock at (${cells[0]!.x},${cells[0]!.y}): ${cells.length} cell${cells.length > 1 ? "s" : ""} for the excavator to dig out (about ${6 * cells.length} s of digging).`);
+    this.log("plan", `Road through rock at (${cells[0]!.x},${cells[0]!.y}): ${cells.length} cell${cells.length > 1 ? "s" : ""} for the excavator to dig out, about ${cells.length * DEBRIS_TONNES_PER_CELL} t of rock for the trucks to carry to the spoil dump.`);
   }
 
   /** Send a machine somewhere and keep it there (null: release it back to the fleet). */
@@ -3812,7 +4169,7 @@ export const HYD_FAIL = 110;
 
 export function jobTaskId(job: Job | null): string | null {
   if (!job) return null;
-  if (job.type === "haul" || job.type === "clear" || job.type === "survey") return job.taskId;
+  if (job.type === "haul" || job.type === "clear" || job.type === "muck" || job.type === "survey") return job.taskId;
   if (job.type === "park") return job.taskId;
   return null;
 }

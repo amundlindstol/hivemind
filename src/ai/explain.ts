@@ -42,6 +42,11 @@ function describeJob(sim: Simulation, m: Machine): string | null {
       return `Job: loading trucks at ${sim.pile(j.pileId)?.def.name ?? j.pileId}, ${j.phase === "to_spot" ? `driving to its spot ${at(j.spot)}` : "working"}.`;
     case "clear":
       return `Job: clearing ${j.targetId} for task ${j.taskId}, ${j.phase === "to_spot" ? "driving to the work spot" : `digging (${Math.round(j.progress * 100)}%)`}.`;
+    case "muck": {
+      const dump = sim.dump(j.dumpId)?.def.name ?? j.dumpId;
+      const phase = { to_exc: `driving to the excavator at ${at(j.spot)}`, loading: "beside the excavator, being loaded with rock", to_dump: `carrying the rock to ${dump}`, dumping: `tipping the rock at ${dump}` }[j.phase];
+      return `Job: carrying rock from ${j.targetId} for task ${j.taskId}, ${phase}.`;
+    }
     case "dispose":
       return `Job: tipping a leftover load at ${sim.dump(j.dumpId)?.def.name ?? j.dumpId} (${j.phase === "to_dump" ? "on the way" : "tipping"}).`;
     case "survey":
@@ -75,6 +80,13 @@ function jobPhrase(sim: Simulation, m: Machine): string {
       return j.phase === "to_spot" ? `driving to ${sim.pile(j.pileId)?.def.name ?? j.pileId} to load trucks there` : `loading trucks at ${sim.pile(j.pileId)?.def.name ?? j.pileId}`;
     case "clear":
       return j.phase === "to_spot" ? `on its way to clear ${j.targetId}` : `digging out ${j.targetId} (${Math.round(j.progress * 100)}% done)`;
+    case "muck":
+      return {
+        to_exc: `driving to the excavator to carry rock away from ${j.targetId} (task ${j.taskId})`,
+        loading: `beside the excavator, being loaded with rock from ${j.targetId}`,
+        to_dump: `carrying rock from ${j.targetId} to ${sim.dump(j.dumpId)?.def.name ?? j.dumpId}`,
+        dumping: `tipping rock from ${j.targetId} at ${sim.dump(j.dumpId)?.def.name ?? j.dumpId}`,
+      }[j.phase];
     case "dispose":
       return "getting rid of a leftover load from a cancelled trip";
     case "survey":

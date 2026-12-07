@@ -45,6 +45,8 @@ export interface MachineSpec {
 export interface Load {
   material: MaterialKind;
   tonnes: number;
+  /** Rock dug out of a rockfall or debris: it goes to the spoil dump, not the crusher. */
+  debris?: boolean;
 }
 
 /** Joint positions the renderer animates. All in 0..1. */
@@ -75,7 +77,20 @@ export type Job =
     }
   | { type: "dispose"; dumpId: string; phase: "to_dump" | "dumping"; timer: number }
   | { type: "serve"; pileId: string; phase: "to_spot" | "working"; timer: number; spot: Cell }
-  | { type: "clear"; taskId: string; targetId: string; phase: "to_spot" | "digging"; progress: number }
+  /** `progress`: share of the rock dug out so far (0..1); `timer`: ticks into the current bucket cycle. */
+  | {
+      type: "clear";
+      taskId: string;
+      targetId: string;
+      phase: "to_spot" | "digging";
+      progress: number;
+      timer: number;
+      /** No truck can come: tonnes in the bucket, and where it is carrying them (a heap of its own). */
+      held?: number;
+      carry?: { heap: Cell; stand: Cell; back: boolean } | null;
+    }
+  /** A truck carrying rock from a clearing job to the spoil dump. */
+  | { type: "muck"; taskId: string; targetId: string; dumpId: string; phase: "to_exc" | "loading" | "to_dump" | "dumping"; spot: Cell; timer: number }
   | { type: "survey"; taskId: string; waypoints: Vec2[]; index: number }
   | { type: "patrol"; waypoints: Vec2[]; index: number }
   | { type: "park"; taskId: string | null; spot: Cell }

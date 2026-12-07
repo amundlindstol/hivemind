@@ -75,7 +75,9 @@ export function createTerrain(sim: Simulation): TerrainView {
     rubble,
     rebuild(s, belief = false) {
       rubble.clear();
-      for (const t of s.clearTargets) if (!t.cleared) for (const c of t.def.cells) rubble.add(cellKey(c.x, c.y));
+      // Rock still to dig out (it opens cell by cell as the trucks carry it away), and heaps piled beside the road.
+      for (const t of s.clearTargets) if (!t.cleared) for (const c of t.def.cells) if (s.truth.get(c.x, c.y) === Terrain.Rock) rubble.add(cellKey(c.x, c.y));
+      for (const k of s.spoilHeaps) rubble.add(k);
       // In the fleet's-belief view, debris exists only once a sensor has reported it.
       for (const k of s.placedDebris.keys()) if (!belief || s.world.debrisCells.has(k)) rubble.add(cellKey(k % 4096, Math.floor(k / 4096)));
       const pileCells = new Set<number>();
@@ -94,7 +96,7 @@ export function createTerrain(sim: Simulation): TerrainView {
           top = elevation(x + 0.5, y + 0.5) + (kind === Terrain.Road ? 0.02 : 0);
         } else if (rubble.has(k)) {
           // Debris sits on the road it blocks: draw the road underneath.
-          kind = s.placedDebris.get(k) ?? (s.clearTargets.find((c) => c.def.cells.some((cc) => cc.x === x && cc.y === y))?.def.restoreTo ?? Terrain.Road);
+          kind = s.spoilHeaps.has(k) ? Terrain.Ground : s.placedDebris.get(k) ?? (s.clearTargets.find((c) => c.def.cells.some((cc) => cc.x === x && cc.y === y))?.def.restoreTo ?? Terrain.Road);
         } else if (pileCells.has(k)) {
           kind = Terrain.PitFloor;
         } else if (spoil.has(k)) {

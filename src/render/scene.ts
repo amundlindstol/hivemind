@@ -709,7 +709,7 @@ export class SceneView {
 
   private syncTerrain(): void {
     const sim = this.sim;
-    const sig = `${this.layers.belief ? `b${sim.world.debrisCells.size}` : "t"}:${sim.placedDebris.size}:${sim.clearTargets.filter((t) => t.cleared).length}:${sim.piles.map((p) => (p.tonnes > 0.01 ? 1 : 0)).join("")}:${sim.world.version}`;
+    const sig = `${this.layers.belief ? `b${sim.world.debrisCells.size}` : "t"}:${sim.placedDebris.size}:${sim.clearTargets.filter((t) => t.cleared).length}:${sim.spoilHeaps.size}:${sim.piles.map((p) => (p.tonnes > 0.01 ? 1 : 0)).join("")}:${sim.world.version}`;
     if (sig === this.terrainSignature) return;
     this.terrainSignature = sig;
     this.terrain.rebuild(sim, this.layers.belief);

@@ -2420,7 +2420,7 @@ export class App {
             h(
               "div.task",
               h("div.name", h("span", h("b.mono", t.spec.id), " ", h("span.small.muted", describeTask(t.spec))), h(`span.status.${t.status}`, t.status)),
-              t.spec.kind === "haul" ? h("div.bar", h("i", { style: { width: `${Math.round(t.progress * 100)}%` } })) : null,
+              t.spec.kind === "haul" || t.spec.kind === "clear" ? h("div.bar", h("i", { style: { width: `${Math.round(t.progress * 100)}%` } })) : null,
               h("div.small.muted", [t.assignees.length ? `working: ${t.assignees.join(", ")}` : "", t.spec.dependsOn.length ? `after ${t.spec.dependsOn.join(", ")}` : "", t.spec.kind === "haul" ? `${t.delivered.toFixed(0)}/${t.spec.tonnes} t` : "", eta(t), t.note].filter(Boolean).join(" · ")),
             ),
           )

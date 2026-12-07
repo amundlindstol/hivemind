@@ -125,7 +125,7 @@ export const IDEAS: readonly Idea[] = [
   {
     emoji: "🔧",
     title: "When something goes wrong",
-    eli5: "A broken truck's job goes back to the show of hands and another machine takes it. A rock on the road? An excavator is sent to clear it, and everyone else drives around. A machine that loses its radio stops where it is. Machines low on fuel, or running hot, go to refuel or to the workshop before they fail.",
+    eli5: "A broken truck's job goes back to the show of hands and another machine takes it. A rock on the road? An excavator digs it into a truck, which carries it to the spoil dump, and everyone else drives around until the road opens. If no truck can get there, the excavator carries the rock off the road itself, one bucket at a time. A machine that loses its radio stops where it is. Machines low on fuel, or running hot, go to refuel or to the workshop before they fail.",
     real: "Breakdowns, rockfalls, radio loss, sensor faults, blasting, fuel and hydraulic temperature are all simulated. Tasks that stall say why, and name the machine or the operator's hold that blocks them.",
   },
   {
@@ -293,14 +293,14 @@ export const SCREEN = {
   tools: {
     select: "Click a machine to follow it; drag a machine to send it somewhere.",
     person: "Put a worker on site. Watch the machines see them and stop.",
-    debris: "Drop a rockfall on a road. An excavator is sent to clear it.",
+    debris: "Drop a rockfall on a road. An excavator digs it out and a truck carries the rock to the spoil dump.",
     break: "Break a machine down. Its job goes to another machine.",
     radio: "Cut a machine's radio. It stops until the link comes back.",
     sensor: "Break a machine's camera or lidar. It drives carefully to the workshop.",
     blast: "Set off a blast. Everyone leaves the zone before it fires.",
     nogo: "Draw a zone the machines must keep out of.",
     slow: "Draw a zone with a lower speed limit.",
-    road: "Draw a new road. Through rock, it becomes a digging job.",
+    road: "Draw a new road. Through rock, it becomes a digging job, and the rock goes to the spoil dump.",
     erase: "Remove something you drew.",
   },
   tabs: {
@@ -551,6 +551,10 @@ export const TECH_NOTES: ReadonlyArray<[string, string]> = [
   ],
   ["Degrading safely", "Dust, rain and darkness shorten sensor reach, and wet roads lengthen the stop zone, so machines slow to stop within what they can still see. Battery-electric trucks plan their charging around grid peaks: they top up before one, and during one work down to a smaller reserve. A machine with a failed lidar or camera drives in cautious mode to the workshop, with the drone flying ahead of it to watch the road: the drone's view goes on the shared map, and the safety layer reads that map. A machine that loses its radio link finishes the one cell it holds and stops; its work goes back to the auction until the link returns. A 360° proximity ring covers the cameras' blind spots."],
   ["Traffic that flows", "Machines keep right on two-lane roads and plan around the cells oncoming machines are about to use, so they pass without stopping. Trucks let the loader and the excavator go first instead of racing them up the one-lane ramp, and a ramp is claimed before a machine rolls into its mouth. npm run traffic measures it: head-on meetings went from 29 to 1 across six missions, and time machines stood waiting fell by two thirds. A one-lane stretch held only by a machine that can't move (broken, held, or boxed in with no route) doesn't keep out the excavator coming to free it; cell reservations still keep them apart."],
+  [
+    "Clearing rock",
+    "A rockfall or debris cell holds about 7 t of rock. The excavator drives to its work spot; then the nearest free truck (or an empty one still on its way to a pile, whose trip goes back to the auction) is sent to a free cell within its reach. It loads 4 t a bucket, every 6 s, and the road opens cell by cell, nearest first. A full truck, or the last of the rock, goes to the spoil dump, and the next truck is called. The truck is only sent once the excavator is at the face, so it can't park in its way on a one-lane ramp. If no truck in the fleet could reach it (all broken, or cut off) for 30 s, the excavator carries each bucket to the nearest open ground off the road and piles it there; the heap stays as rock.",
+  ],
   ["Drawing on the map", "No-go zones, speed limits, new roads and machines sent to a spot are commands like any other: recorded, replayed, and part of a shared link. A drawn road through rock becomes a dig job; a held machine is out of the auction until released, and the tasks that miss it say so."],
   ["Business case", "The same work costed two ways: autonomous, as measured in this run (one remote operator, the kit per machine-hour), and manned (a driver per machine, with part of the shift lost to breaks and changeovers). Fuel is estimated from each machine's time working, driving and idling. Every assumption is editable on the tab."],
   ["Black box", "Every emergency stop, incident and near miss saves a snapshot of what that machine knew and did, including people within sensor range that no sensor had picked up. A clip rewinds the run to 15 s before and replays it through the machine's eye; since the snapshot is part of the deterministic state, the replay reaches the same entry."],

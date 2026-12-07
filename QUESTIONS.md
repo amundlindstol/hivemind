@@ -434,3 +434,27 @@ Anthropic itself with the key you paste in the 🧠 menu (the SDK's
 - **Question:** your Unraid container is now orphaned (no new images get built). Stop
   and remove the `hivemind` stack there, or would you like a tiny static-file container
   (nginx serving `dist/`) to keep a copy at home?
+
+## 33. Rock from a rockfall goes somewhere
+
+Before, the excavator dug a rockfall and the rock simply vanished. Now it digs the rock
+into a truck, which tips it at the spoil dump, and the road opens cell by cell.
+
+- **Default:** 7 t of rock per debris cell (the 2×2 rockfalls are 28 t: one
+  truckload). Bucket 4 t every 6 s.
+- **Default:** a truck is sent once the excavator is at the face, not before: sent
+  earlier, it parked in the excavator's way on the one-lane ramp. Meanwhile the
+  excavator breaks up the rock.
+- **Default:** clearing comes before hauling. A free truck goes first; failing that,
+  an empty truck still on its way to a pile is called off (its trip goes back to the
+  auction). A loaded truck is never used.
+- **Default:** if no truck in the fleet could reach the excavator for 30 s (all
+  broken or cut off), the excavator carries each bucket to the nearest open ground
+  off the road (never a road, a ramp or anyone's spot) and leaves a heap of rock
+  there. The heaps stay.
+- **Cost:** missions with a rockfall take a little longer (traffic benchmark: quarry
+  rockfall mission 269 → 302 s; mine 257 → 260 s).
+- **Note:** runs recorded before this change no longer replay to the same end state;
+  the app says so when one is opened.
+- **Question:** should the heaps be cleared later (a tidy-up job when trucks are
+  free)? Should rock from a blast or a rockfall feed the crusher instead?
