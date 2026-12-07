@@ -8,6 +8,13 @@ export interface PathOptions {
   extraCost?: (x: number, y: number) => number;
   /** Extra cost for the step from one cell to the next (direction-aware: lanes). */
   stepCost?: (fx: number, fy: number, tx: number, ty: number) => number;
+  /**
+   * Cost per 45° of change in direction. Set, the search tracks which way it is heading,
+   * so a path that weaves left and right costs more than a straight one of the same length.
+   */
+  turnCost?: number;
+  /** Heading at the start (radians), for the turn cost: carrying on straight is cheapest. */
+  startHeading?: number;
   /** Allow the goal cell even if blocked (e.g. path *to* an obstacle's edge). */
   allowBlockedGoal?: boolean;
   maxExpansions?: number;
@@ -72,7 +79,16 @@ const octile = (ax: number, ay: number, bx: number, by: number): number => {
   return Math.max(dx, dy) + (Math.SQRT2 - 1) * Math.min(dx, dy);
 };
 
+/** Which of 8 directions a step points (0 = east, counting toward +y). */
+const dirOf = (dx: number, dy: number): number => (Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) + 8) % 8;
+/** 45° steps between two directions (0..4). */
+const turnSteps = (a: number, b: number): number => {
+  const d = Math.abs(a - b) % 8;
+  return Math.min(d, 8 - d);
+};
+
 export function findPath(grid: Grid, start: Cell, goal: Cell, opts: PathOptions = {}): PathResult | null {
+  if (opts.turnCost) return findPathTurning(grid, start, goal, opts);
   const { isBlocked, extraCost, stepCost, allowBlockedGoal = false, maxExpansions = 20000 } = opts;
   const blocked = (x: number, y: number, isGoal: boolean): boolean => {
     if (!grid.inBounds(x, y)) return true;
@@ -140,4 +156,123 @@ export function pathLength(cells: readonly Cell[]): number {
     len += Math.hypot(cells[i]!.x - cells[i - 1]!.x, cells[i]!.y - cells[i - 1]!.y);
   }
   return len;
+}
+
+/**
+ * A* with the heading in the state (cell × 8 directions), so turns can cost something.
+ * Same blockers and costs as `findPath`, plus `turnCost` per 45° of turn.
+ */
+function findPathTurning(grid: Grid, start: Cell, goal: Cell, opts: PathOptions): PathResult | null {
+  const { isBlocked, extraCost, stepCost, allowBlockedGoal = false, maxExpansions = 120000, turnCost = 0, startHeading } = opts;
+  const W = grid.width;
+  const H = grid.height;
+  if (start.x === goal.x && start.y === goal.y) return { cells: [start], cost: 0 };
+  const isGoalCell = (x: number, y: number) => x === goal.x && y === goal.y;
+  // Blocked cells, worked out once per call (the callbacks are the expensive part).
+  const BLOCK_UNKNOWN = 0;
+  const BLOCK_YES = 1;
+  const BLOCK_NO = 2;
+  const blockMemo = new Uint8Array(W * H);
+  const blocked = (x: number, y: number): boolean => {
+    if (x < 0 || y < 0 || x >= W || y >= H) return true;
+    const i = y * W + x;
+    const v = blockMemo[i]!;
+    if (v !== BLOCK_UNKNOWN) return v === BLOCK_YES;
+    let b: boolean;
+    if (isGoalCell(x, y) && allowBlockedGoal) b = false;
+    else b = !grid.passable(x, y) || (isBlocked?.(x, y) ?? false);
+    blockMemo[i] = b ? BLOCK_YES : BLOCK_NO;
+    return b;
+  };
+  const extraMemo = new Float64Array(W * H).fill(NaN);
+  const extra = (x: number, y: number): number => {
+    if (!extraCost) return 0;
+    const i = y * W + x;
+    let v = extraMemo[i]!;
+    if (Number.isNaN(v)) extraMemo[i] = v = extraCost(x, y);
+    return v;
+  };
+  if (blocked(goal.x, goal.y)) return null;
+  // Can the goal be reached at all? A cheap flood fill first: a failed search over every
+  // heading costs nine times a plain one, and machines with no route ask often.
+  {
+    const seen = new Uint8Array(W * H);
+    const stack = [start.y * W + start.x];
+    seen[stack[0]!] = 1;
+    let found = false;
+    while (stack.length && !found) {
+      const i = stack.pop()!;
+      const x = i % W;
+      const y = Math.floor(i / W);
+      for (const [dx, dy] of NEIGHBORS8) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (blocked(nx, ny)) continue;
+        if (dx !== 0 && dy !== 0 && (blocked(x + dx, y) || blocked(x, y + dy))) continue;
+        const ni = ny * W + nx;
+        if (seen[ni]) continue;
+        if (isGoalCell(nx, ny)) {
+          found = true;
+          break;
+        }
+        seen[ni] = 1;
+        stack.push(ni);
+      }
+    }
+    if (!found) return null;
+  }
+
+  // State: (y * W + x) * 9 + direction arrived in (8: none yet, at the start).
+  const N = W * H * 9;
+  const g = new Float64Array(N).fill(Infinity);
+  const came = new Int32Array(N).fill(-1);
+  const closed = new Uint8Array(N);
+  const startDir = startHeading === undefined ? 8 : ((Math.round(startHeading / (Math.PI / 4)) % 8) + 8) % 8;
+  const startS = (start.y * W + start.x) * 9 + startDir;
+  g[startS] = 0;
+  const open = new MinHeap();
+  open.push(startS, octile(start.x, start.y, goal.x, goal.y));
+  let expansions = 0;
+  let end = -1;
+
+  while (open.size > 0) {
+    const cur = open.pop();
+    if (closed[cur]) continue;
+    const ci = Math.floor(cur / 9);
+    const cx = ci % W;
+    const cy = Math.floor(ci / W);
+    if (isGoalCell(cx, cy)) {
+      end = cur;
+      break;
+    }
+    closed[cur] = 1;
+    if (++expansions > maxExpansions) return null;
+    const dir = cur % 9;
+    const gCur = g[cur]!;
+    for (const [dx, dy, len] of NEIGHBORS8) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (blocked(nx, ny)) continue;
+      if (dx !== 0 && dy !== 0 && (blocked(cx + dx, cy) || blocked(cx, cy + dy))) continue;
+      const terrain = isGoalCell(nx, ny) && allowBlockedGoal && !grid.passable(nx, ny) ? 1 : TERRAIN_COST[grid.get(nx, ny)];
+      const nd = dirOf(dx, dy);
+      const turn = dir === 8 ? 0 : turnSteps(dir, nd) * turnCost;
+      const ng = gCur + len * terrain + extra(nx, ny) + (stepCost?.(cx, cy, nx, ny) ?? 0) + turn;
+      const ns = (ny * W + nx) * 9 + nd;
+      if (ng < g[ns]!) {
+        g[ns] = ng;
+        came[ns] = cur;
+        open.push(ns, ng + octile(nx, ny, goal.x, goal.y));
+      }
+    }
+  }
+
+  if (end < 0) return null;
+  const cells: Cell[] = [];
+  for (let k = end; k >= 0; k = came[k]!) {
+    const ci = Math.floor(k / 9);
+    cells.push({ x: ci % W, y: Math.floor(ci / W) });
+  }
+  cells.reverse();
+  return { cells, cost: g[end]! };
 }

@@ -7,7 +7,8 @@ import { startMission } from "./helpers";
 function withPerson() {
   const sim = new Simulation({ seed: 9 });
   startMission(sim, "Haul 90 t of rock from pile C to the crusher");
-  runHeadless(sim, 300);
+  // A worker steps onto the main road just as a truck comes along.
+  runHeadless(sim, 350);
   sim.enqueue({ type: "spawnPerson", cell: { x: 20, y: 20 } });
   runHeadless(sim, 900);
   return sim;

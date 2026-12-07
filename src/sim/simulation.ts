@@ -152,6 +152,12 @@ export const SAFETY = {
 };
 
 const MAX_EVENTS = 400;
+/** Gentle braking for traffic, in cells/s² (emergency stops for people are harder). */
+const COMFORT_DECEL = 0.7;
+/** Route cost per 45° of turn (a cell of road costs 1). */
+const TURN_COST = 0.6;
+/** How many cells past the next one a machine looks along its path to slow down in time. */
+const LOOKAHEAD_CELLS = 3;
 const MAX_JOURNAL = 4000;
 
 /** How long a person stays in the work area before leaving (60 s). */
@@ -2037,12 +2043,14 @@ export class Simulation {
       return c;
     };
     const stepCost = m.spec.flies ? undefined : this.passingCost(m);
-    let res = findPath(this.world.known, m.cell, goal, { isBlocked, extraCost, stepCost });
+    // Driving straight is cheaper than weaving: no jinks left and right for nothing.
+    const turning = m.spec.flies ? {} : { turnCost: TURN_COST, startHeading: m.heading };
+    let res = findPath(this.world.known, m.cell, goal, { isBlocked, extraCost, stepCost, ...turning });
     if (!res && m.berth.size > 0) {
       // Temporary berths around people are a preference, not a wall: if they
       // cut every route, drop them and let the safety layer do its job.
       m.berth.clear();
-      res = findPath(this.world.known, m.cell, goal, { isBlocked: this.pathBlocked(m, goal), extraCost, stepCost });
+      res = findPath(this.world.known, m.cell, goal, { isBlocked: this.pathBlocked(m, goal), extraCost, stepCost, ...turning });
     }
     if (!res && (this.noGo.size > 0 || this.userNoGo.size > 0)) {
       // Boxed in by a no-go zone (an operator drove it there, or the zone was drawn around it):
@@ -2157,7 +2165,8 @@ export class Simulation {
       // Path ends here: glide to the cell centre. Only that counts as arriving if this cell is the goal;
       // otherwise the path is a leftover from an earlier job (e.g. after a mission was cancelled mid-drive)
       // and the next call, now at a centre, plans a fresh one.
-      if (!this.moveToward(m, cellCenter(m.cell))) return "moving";
+      const end = cellCenter(m.cell);
+      if (!this.moveToward(m, end, Math.hypot(end.x - m.pos.x, end.y - m.pos.y))) return "moving";
       if (atGoal) return "arrived";
       m.path = [];
       return "moving";
@@ -2186,7 +2195,8 @@ export class Simulation {
     if (!holdsNext) {
       if (!this.atCellCenter(m)) {
         // Finish sliding onto the current cell centre first.
-        this.moveToward(m, cellCenter(m.cell));
+        const c = cellCenter(m.cell);
+        this.moveToward(m, c, Math.hypot(c.x - m.pos.x, c.y - m.pos.y));
         return "moving";
       }
       // Request the next cell: physical obstacle, reservation and corridor checks.
@@ -2242,7 +2252,7 @@ export class Simulation {
       this.traffic.tryReserve(m.id, next);
       m.waitTicks = 0;
     }
-    if (this.moveToward(m, cellCenter(next))) {
+    if (this.moveToward(m, cellCenter(next), this.clearAhead(m, next))) {
       this.traffic.release(m.id, m.cell);
       m.cell = { ...next };
       m.pathIndex++;
@@ -2256,19 +2266,56 @@ export class Simulation {
     return "moving";
   }
 
-  /** A machine in a one-lane stretch that won't move on its own: broken, held, off the radio, or with no route. */
-  private readonly stuckInCorridor = (id: string): boolean => {
+  /**
+   * A machine in a one-lane stretch that won't move on its own: broken, held, off the radio,
+   * with no route, an excavator digging out rock there, or one queued behind any of those.
+   * (A truck coming to carry the rock away must be let in, or the queue waits for ever.)
+   */
+  private readonly stuckInCorridor = (id: string): boolean => this.wontMove(id, 0);
+
+  private wontMove(id: string, depth: number): boolean {
     const o = this.machine(id);
-    return !o || o.broken || this.offline(o) || o.hold !== null || (o.path.length === 0 && o.waitTicks === 0 && o.speed < 0.01);
-  };
+    if (!o || o.broken || this.offline(o) || o.hold !== null || (o.path.length === 0 && o.waitTicks === 0 && o.speed < 0.01)) return true;
+    if (o.job?.type === "clear" && o.job.phase === "digging") return true;
+    if (depth >= 4 || o.waitTicks < 100) return false;
+    const nxt = o.path[o.pathIndex + 1];
+    const ahead = nxt ? this.traffic.ownerOf(nxt.x, nxt.y) : null;
+    return !!ahead && ahead !== id && this.wontMove(ahead, depth + 1);
+  }
 
   private atCellCenter(m: Machine): boolean {
     const c = cellCenter(m.cell);
     return Math.hypot(m.pos.x - c.x, m.pos.y - c.y) < 0.02;
   }
 
-  /** Move toward a point with speed limits; returns true on arrival. */
-  private moveToward(m: Machine, target: Vec2): boolean {
+  /**
+   * How far (in cells, from where the machine is) it can count on driving: to the centre of
+   * `next`, then on along its path while the cells are free, up to a few cells. It stops short
+   * of a cell another machine holds, rock, a one-lane stretch locked the other way, or the end
+   * of its path. Speed is kept low enough to stop there smoothly.
+   */
+  private clearAhead(m: Machine, next: Cell): number {
+    const c0 = cellCenter(next);
+    let dist = Math.hypot(c0.x - m.pos.x, c0.y - m.pos.y);
+    let prev = next;
+    for (let i = m.pathIndex + 2; i < m.path.length && i <= m.pathIndex + 1 + LOOKAHEAD_CELLS; i++) {
+      const c = m.path[i]!;
+      const owner = this.traffic.ownerOf(c.x, c.y);
+      if (owner && owner !== m.id) break;
+      if (!this.truth.passable(c.x, c.y) || !this.world.believedPassable(c.x, c.y)) break;
+      if (this.mannedNear(m, c)) break;
+      if (!this.traffic.corridorOf(prev) && !this.traffic.corridorOpen(m.id, c, m.path, i, this.stuckInCorridor)) break;
+      dist += Math.hypot(c.x - prev.x, c.y - prev.y);
+      prev = c;
+    }
+    return m.pathIndex + 1 + LOOKAHEAD_CELLS < m.path.length && prev === m.path[m.pathIndex + 1 + LOOKAHEAD_CELLS] ? Infinity : dist;
+  }
+
+  /**
+   * Move toward a point with speed limits; returns true on arrival. `stopIn`: the distance
+   * (cells) within which it must be able to stop; it slows down gradually to keep that.
+   */
+  private moveToward(m: Machine, target: Vec2, stopIn = Infinity): boolean {
     const dx = target.x - m.pos.x;
     const dy = target.y - m.pos.y;
     const d = Math.hypot(dx, dy);
@@ -2289,7 +2336,10 @@ export class Simulation {
     const slow = (this.slowUntil.get(m.id) ?? 0) > this.tick ? 0.35 : 1;
     const target_v = top * terrainFactor * m.safetyFactor * turnFactor * slow * Math.min(this.sightSpeedFactor(m) * this.tractionFactor(), this.zoneSpeed(m.pos)); // a drawn speed limit caps; it doesn't stack with the weather
     const accel = 0.35 * DT;
-    m.speed = m.speed < target_v ? Math.min(target_v, m.speed + accel) : Math.max(target_v, m.speed - accel * 3);
+    // Never faster than lets it stop, braking gently, where the way ahead ends (a slow creep remains).
+    const stopV = Number.isFinite(stopIn) ? Math.max(0.12, Math.sqrt(2 * COMFORT_DECEL * Math.max(0, stopIn - 0.05))) : Infinity;
+    const want_v = Math.min(target_v, stopV);
+    m.speed = m.speed < want_v ? Math.min(want_v, m.speed + accel) : Math.max(want_v, m.speed - accel * 3);
     const step = Math.max(m.speed * DT, 0.004);
     if (Math.abs(diff) > 1.2 && d > 0.05) {
       // Mostly turning on the spot (articulated steering): crawl.

@@ -245,6 +245,8 @@ published site itself is public either way.)
   a truck waits at the depot ("Letting X1 up the one-lane ramp first") rather than
   race up the ramp and block the machines it needs. A machine claims a ramp before
   it rolls into its mouth, and steps aside if it stands where one is coming out.
+  Machines look three cells ahead and brake gently for whatever is in the way, and
+  routes charge for every turn, so they drive in smooth lines without zigzags.
 - **Decisions tab:** every decision with engine, latency, cost, and the rule engine's
   shadow answer for comparison. Below it, **calibration**: each engine answers the 21
   hand-labelled cases and a reliability diagram shows whether its stated confidence

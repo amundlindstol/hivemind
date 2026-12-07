@@ -458,3 +458,27 @@ into a truck, which tips it at the spoil dump, and the road opens cell by cell.
   the app says so when one is opened.
 - **Question:** should the heaps be cleared later (a tidy-up job when trucks are
   free)? Should rock from a blast or a rockfall feed the crusher instead?
+
+## 34. Gentle braking and smoother routes
+
+Machines drove at full speed until the cell ahead was taken, then stopped dead, so the
+queue at the quarry ramp looked like a pile-up. Routes also zigzagged (T3 at 01:47 in the
+quarry showcase took a left then a right for no reason).
+
+- **Default:** each machine looks 3 cells along its path and keeps its speed low enough
+  to stop, at 0.7 cells/s², before a cell held by another machine, rock, a manned vehicle
+  or a ramp locked the other way. It still creeps at 0.12 cells/s or more while the next
+  cell is free.
+- **Default:** A* plans with the machine's heading; each 45° of turn costs 0.6 cells
+  (0.25 left 24 jinks in the showcase, 0.4 left 15, 0.6 left 7). The drone is exempt.
+- **Default:** an excavator digging rock on a one-lane ramp, and machines queued behind
+  it, no longer hold the ramp's direction, so the truck coming for the rock gets in
+  (fuzz seed 107 deadlocked without this).
+- **Measured (quarry showcase, seed 7):** hard stops 40 → 11 (most left are the drone
+  at its waypoints); jinks 48 → 7. Traffic benchmark total 1702 → 1752 s: gentle
+  braking costs a little time.
+- **Fuzz:** 149/150 on both sites, 0 incidents. The one flag on each is a 6-minute gap
+  in one task's deliveries while the fleet served the other task; those runs finish.
+- **Note:** recorded runs from before this change replay differently.
+- **Question:** is 0.7 cells/s² (3.5 m/s²) the right comfort for loaded haul trucks? Real
+  ones brake nearer 1–2 m/s²; braking that softly would slow the ramp further.

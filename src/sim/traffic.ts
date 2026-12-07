@@ -140,6 +140,30 @@ export class TrafficController {
     return true;
   }
 
+  /**
+   * A look ahead, with no side effects: could this machine drive into `to` (a corridor cell, or
+   * outside one) right now, as far as the direction lock goes? Fairness isn't checked: this is
+   * only for slowing down in time, never for taking the corridor.
+   */
+  corridorOpen(machineId: string, to: Cell, path: readonly Cell[], index: number, stuck?: (id: string) => boolean): boolean {
+    const target = this.corridorOf(to);
+    if (!target || target.occupants.has(machineId)) return true;
+    const iTo = target.index.get(cellKey(to.x, to.y))!;
+    let dir = 0;
+    for (let i = index + 1; i < path.length && i < index + 6; i++) {
+      const c = path[i]!;
+      const j = target.index.get(cellKey(c.x, c.y));
+      if (j === undefined) break;
+      if (j !== iTo) {
+        dir = Math.sign(j - iTo);
+        break;
+      }
+    }
+    if (dir === 0) dir = iTo === 0 ? 1 : -1;
+    const occupied = [...target.occupants].some((id) => !stuck?.(id));
+    return !occupied || target.direction === dir;
+  }
+
   /** Call when a machine's committed cells change; frees corridors it left. */
   updateCorridorOccupancy(machineId: string): void {
     const held = this.held.get(machineId) ?? new Set<number>();
