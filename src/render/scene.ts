@@ -83,7 +83,7 @@ interface MachineView {
   /** Lamps and a pool of light on the ground, shown at night (ground machines). */
   headlights?: THREE.Group;
   /** Battery-electric trucks: green band, and a ring while charging. */
-  electric?: { band: THREE.Mesh; ring: THREE.Mesh };
+  electric?: { band: THREE.Group; ring: THREE.Mesh };
 }
 
 export interface PickResult {
@@ -393,7 +393,8 @@ export class SceneView {
     let electric: MachineView["electric"];
     if (m.kind === "truck") {
       electric = buildElectricBadge();
-      model.root.add(electric.band, electric.ring);
+      (model.bed ?? model.root).add(electric.band);
+      model.root.add(electric.ring);
     }
 
     this.machineViews.set(m.id, {

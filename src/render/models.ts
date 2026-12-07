@@ -44,10 +44,16 @@ export function setLampsBright(on: boolean): void {
   MATS.light.emissiveIntensity = on ? 3 : 0.6;
 }
 
-/** Marks a battery-electric truck: a green band round the body, and a ring that pulses while it charges. */
-export function buildElectricBadge(): { band: THREE.Mesh; ring: THREE.Mesh } {
-  const band = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.09, 0.86), new THREE.MeshStandardMaterial({ color: 0x3ddc97, emissive: 0x3ddc97, emissiveIntensity: 0.6 }));
-  band.position.set(0, 0.62, 0);
+/**
+ * Marks a battery-electric truck: a green stripe along the outside of the tipping bed (mount it on
+ * the truck model's `bed`), and a ring that pulses while it charges.
+ */
+export function buildElectricBadge(): { band: THREE.Group; ring: THREE.Mesh } {
+  const stripe = new THREE.MeshStandardMaterial({ color: 0x3ddc97, emissive: 0x3ddc97, emissiveIntensity: 0.6 });
+  const band = new THREE.Group();
+  // Just outside the bed's side walls (z ±0.26, 0.74 long) and its front wall (x 0.37).
+  for (const z of [0.285, -0.285]) band.add(new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.06, 0.012), stripe).translateZ(z).translateY(0.17));
+  band.add(new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.06, 0.58), stripe).translateX(0.4).translateY(0.17));
   band.visible = false;
   const ring = new THREE.Mesh(new THREE.RingGeometry(0.75, 0.9, 32), new THREE.MeshBasicMaterial({ color: 0x3ddc97, transparent: true, opacity: 0.6, depthWrite: false, side: THREE.DoubleSide }));
   ring.rotation.x = -Math.PI / 2;
@@ -130,6 +136,8 @@ export interface MachineModel {
   /** Colour the status ring. */
   ring: THREE.Mesh;
   wheels: THREE.Mesh[];
+  /** A truck's tipping bed, in its own (unscaled) coordinates: markings on it tip with it. */
+  bed?: THREE.Object3D;
 }
 
 function statusRing(radius: number): THREE.Mesh {
@@ -185,6 +193,7 @@ function buildTruck(): MachineModel {
     root,
     ring,
     wheels,
+    bed,
     pose(art, load, capacity) {
       bedPivot.rotation.z = art.bed * 0.85;
       const frac = load ? Math.min(1, load.tonnes / capacity) : 0;
