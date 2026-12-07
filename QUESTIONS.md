@@ -482,3 +482,33 @@ quarry showcase took a left then a right for no reason).
 - **Note:** recorded runs from before this change replay differently.
 - **Question:** is 0.7 cells/s² (3.5 m/s²) the right comfort for loaded haul trucks? Real
   ones brake nearer 1–2 m/s²; braking that softly would slow the ramp further.
+
+## 35. Following at the leader's speed
+
+Asked: a faster machine stuck behind a slower one should drive at its speed rather than
+catch up, brake and accelerate again, to save fuel.
+
+- **Default:** when a cell ahead is held by a machine moving away along the same line,
+  the follower's speed cap is √(v_lead² + 2·0.7·gap), with the gap to the leader minus two
+  cells. It settles at the leader's speed about two cells (10 m) back.
+- **Default:** braking energy is now measured: ½·m·(v₁² − v₂²) each time a machine slows,
+  with m = empty mass (truck 70 t, loader and excavator 50 t, water truck 30 t) plus its
+  load. It shows in the machine inspector ("MJ lost braking") and in `npm run traffic`.
+- **Measured (benchmark missions, 4 seeds each):** braking while following 182 → 156 MJ
+  (−15%). All braking 3173 → 3145 MJ (−1%). Mission times unchanged (traffic benchmark
+  total 1752 s). Following is a small share: corners are about 55% of all braking (a
+  machine slows to 15–50% speed for each turn), terrain changes (road to ground) about 15%,
+  stopping at the end of a route or behind a stopped machine most of the rest.
+- **Not changed:** the fuel gauge and the business case still estimate fuel from time
+  spent working, driving and idling at typical rates, so they don't show this saving.
+  Adding the braking energy on top would double-count what those rates already include.
+- **Question:** should corners be taken faster, along arcs rather than cell centre to cell
+  centre? That is where most of the braking energy goes.
+
+Also fixed while getting the fuzz green (CI runs `npm run fuzz -- 100`; seed 17 failed):
+
+- **Default:** an operator taking over a truck while it tips lets the tip finish, so the
+  load counts as delivered. Before, the load was dropped and the task went quiet.
+- **Default:** an excavator standing in as a loader hands over to a loader as soon as one
+  is free (between trucks, never mid-load). Mine seed 42: 975 → 770 s.
+- **Fuzz:** 150/150 on both sites, 0 incidents.

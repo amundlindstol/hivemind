@@ -2504,7 +2504,7 @@ export class App {
         h(
           "div.small.muted",
           { style: { marginTop: "6px" } },
-          `task: ${task ?? "–"} · speed ${(m.speed * 5 * 3.6).toFixed(0)} km/h · ${(m.stats.distance / 1000).toFixed(2)} km · ${m.stats.trips} trips · ${m.stats.estops} e-stops`,
+          `task: ${task ?? "–"} · speed ${(m.speed * 5 * 3.6).toFixed(0)} km/h · ${(m.stats.distance / 1000).toFixed(2)} km · ${m.stats.trips} trips · ${m.stats.estops} e-stops · ${m.stats.brakeMj.toFixed(1)} MJ lost braking`,
         ),
         h(
           "div.actions",

@@ -158,6 +158,10 @@ const COMFORT_DECEL = 0.7;
 const TURN_COST = 0.6;
 /** How many cells past the next one a machine looks along its path to slow down in time. */
 const LOOKAHEAD_CELLS = 3;
+/** Following a moving machine, keep this far (cells) behind it: its own cell and the one it holds next. */
+const FOLLOW_GAP = 2;
+/** Empty mass in tonnes, for the energy thrown away by braking (a load adds its own tonnes). */
+export const EMPTY_TONNES: Record<Machine["kind"], number> = { truck: 70, loader: 50, excavator: 50, water: 30, drone: 0 };
 const MAX_JOURNAL = 4000;
 
 /** How long a person stays in the work area before leaving (60 s). */
@@ -206,6 +210,8 @@ export class Simulation {
   readonly placedDebris = new Map<number, Terrain>();
   /** Cells where an excavator piled rock beside the road because no truck could come. */
   readonly spoilHeaps = new Set<number>();
+  /** Each machine's speed at the end of the last tick, to count energy lost braking. */
+  private readonly lastSpeed = new Map<string, number>();
 
   private pending: Command[] = [];
   private noGo = new Set<number>();
@@ -304,6 +310,16 @@ export class Simulation {
     }
     for (const m of this.machines) this.updateMachine(m);
     for (const m of this.machines) this.wear(m);
+    for (const m of this.machines) {
+      // Energy thrown away braking: kinetic energy the engine had put in, lost as heat.
+      const was = this.lastSpeed.get(m.id) ?? 0;
+      if (m.speed < was && !m.spec.flies) {
+        const v1 = was * CELL_METERS;
+        const v2 = Math.max(0, m.speed) * CELL_METERS;
+        m.stats.brakeMj += (0.5 * (EMPTY_TONNES[m.kind] + (m.load?.tonnes ?? 0)) * 1000 * (v1 * v1 - v2 * v2)) / 1e6;
+      }
+      this.lastSpeed.set(m.id, Math.max(0, m.speed));
+    }
     this.pruneReservations();
     if (this.missionActive()) {
       this.metrics.missionTicks++;
@@ -906,6 +922,22 @@ export class Simulation {
           server.path = [];
           server.thought = `${closer.m.id} is closer to ${p.def.name}; handing over.`;
           this.log("auction", `${closer.m.id} takes over loading at ${p.def.name} from ${server.id} (closer).`, closer.m.id);
+          p.servedBy = null;
+        }
+      }
+      // An excavator only stood in because no loader was free: once one is, the loader takes over
+      // (four times the bucket), between trucks so no load is cut short.
+      if (server?.kind === "excavator" && server.job?.type === "serve" && !this.machines.some((t) => t.job?.type === "haul" && t.job.pileId === p.def.id && t.job.phase === "loading")) {
+        const free = this.machines
+          .filter((m) => m.kind === "loader" && this.isAvailable(m))
+          .map((m) => ({ m, c: this.cost(m.cell, p.def.loaderSpot) }))
+          .filter((x) => Number.isFinite(x.c))
+          .sort((a, b) => a.c - b.c)[0];
+        if (free) {
+          server.job = null;
+          server.path = [];
+          server.thought = `${free.m.id} is free to load at ${p.def.name}; handing over.`;
+          this.log("auction", `${free.m.id} takes over loading at ${p.def.name} from ${server.id} (a loader is faster).`, free.m.id);
           p.servedBy = null;
         }
       }
@@ -2252,7 +2284,8 @@ export class Simulation {
       this.traffic.tryReserve(m.id, next);
       m.waitTicks = 0;
     }
-    if (this.moveToward(m, cellCenter(next), this.clearAhead(m, next))) {
+    const ahead = this.clearAhead(m, next);
+    if (this.moveToward(m, cellCenter(next), ahead.dist, ahead.leadSpeed, ahead.leadGap)) {
       this.traffic.release(m.id, m.cell);
       m.cell = { ...next };
       m.pathIndex++;
@@ -2293,29 +2326,44 @@ export class Simulation {
    * `next`, then on along its path while the cells are free, up to a few cells. It stops short
    * of a cell another machine holds, rock, a one-lane stretch locked the other way, or the end
    * of its path. Speed is kept low enough to stop there smoothly.
+   * If the cell is held by a machine driving away along the same way, it also gives that
+   * machine's speed (along my direction) and the gap to it: the follower matches its speed
+   * instead of braking for the cell and speeding up again each time it frees.
    */
-  private clearAhead(m: Machine, next: Cell): number {
+  private clearAhead(m: Machine, next: Cell): { dist: number; leadSpeed: number; leadGap: number } {
     const c0 = cellCenter(next);
     let dist = Math.hypot(c0.x - m.pos.x, c0.y - m.pos.y);
     let prev = next;
     for (let i = m.pathIndex + 2; i < m.path.length && i <= m.pathIndex + 1 + LOOKAHEAD_CELLS; i++) {
       const c = m.path[i]!;
       const owner = this.traffic.ownerOf(c.x, c.y);
-      if (owner && owner !== m.id) break;
+      if (owner && owner !== m.id) {
+        const lead = this.machine(owner);
+        if (lead && !lead.spec.flies && !lead.manual && lead.speed > 0.01) {
+          const gx = lead.pos.x - m.pos.x;
+          const gy = lead.pos.y - m.pos.y;
+          const gap = Math.hypot(gx, gy);
+          // Its speed along the line from me to it: positive if it's pulling away.
+          const along = gap > 1e-6 ? (lead.speed * (Math.cos(lead.heading) * gx + Math.sin(lead.heading) * gy)) / gap : 0;
+          if (along > 0.01) return { dist, leadSpeed: along, leadGap: gap - FOLLOW_GAP };
+        }
+        break;
+      }
       if (!this.truth.passable(c.x, c.y) || !this.world.believedPassable(c.x, c.y)) break;
       if (this.mannedNear(m, c)) break;
       if (!this.traffic.corridorOf(prev) && !this.traffic.corridorOpen(m.id, c, m.path, i, this.stuckInCorridor)) break;
       dist += Math.hypot(c.x - prev.x, c.y - prev.y);
       prev = c;
     }
-    return m.pathIndex + 1 + LOOKAHEAD_CELLS < m.path.length && prev === m.path[m.pathIndex + 1 + LOOKAHEAD_CELLS] ? Infinity : dist;
+    const open = m.pathIndex + 1 + LOOKAHEAD_CELLS < m.path.length && prev === m.path[m.pathIndex + 1 + LOOKAHEAD_CELLS];
+    return { dist: open ? Infinity : dist, leadSpeed: 0, leadGap: Infinity };
   }
 
   /**
    * Move toward a point with speed limits; returns true on arrival. `stopIn`: the distance
    * (cells) within which it must be able to stop; it slows down gradually to keep that.
    */
-  private moveToward(m: Machine, target: Vec2, stopIn = Infinity): boolean {
+  private moveToward(m: Machine, target: Vec2, stopIn = Infinity, leadSpeed = 0, leadGap = Infinity): boolean {
     const dx = target.x - m.pos.x;
     const dy = target.y - m.pos.y;
     const d = Math.hypot(dx, dy);
@@ -2337,7 +2385,10 @@ export class Simulation {
     const target_v = top * terrainFactor * m.safetyFactor * turnFactor * slow * Math.min(this.sightSpeedFactor(m) * this.tractionFactor(), this.zoneSpeed(m.pos)); // a drawn speed limit caps; it doesn't stack with the weather
     const accel = 0.35 * DT;
     // Never faster than lets it stop, braking gently, where the way ahead ends (a slow creep remains).
-    const stopV = Number.isFinite(stopIn) ? Math.max(0.12, Math.sqrt(2 * COMFORT_DECEL * Math.max(0, stopIn - 0.05))) : Infinity;
+    // Following a machine that is moving away: its speed plus what the gap allows, both where
+    // the held cell begins and at the following distance. If it brakes, so can I in time.
+    const room = (d: number) => Math.sqrt(leadSpeed * leadSpeed + 2 * COMFORT_DECEL * Math.max(0, d));
+    const stopV = Number.isFinite(stopIn) ? Math.max(0.12, leadSpeed > 0 ? Math.min(room(stopIn - 0.05), room(leadGap)) : Math.sqrt(2 * COMFORT_DECEL * Math.max(0, stopIn - 0.05))) : Infinity;
     const want_v = Math.min(target_v, stopV);
     m.speed = m.speed < want_v ? Math.min(want_v, m.speed + accel) : Math.max(want_v, m.speed - accel * 3);
     const step = Math.max(m.speed * DT, 0.004);
@@ -3129,7 +3180,12 @@ export class Simulation {
         if (d) d.status = "resolved";
         m.pendingDecision = null;
       }
-      this.abortJob(m, "remote operator took control");
+      // A truck already tipping finishes the tip first: the load is in the dump, not back on the road.
+      if (m.job?.type === "haul" && m.job.phase === "dumping") {
+        m.job.timer = 1;
+        this.runJob(m);
+      }
+      if (m.job) this.abortJob(m, "remote operator took control");
       m.commsLost = null;
       m.hold = null;
       m.yieldTarget = null;

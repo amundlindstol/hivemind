@@ -1,7 +1,8 @@
 /**
  * Traffic smoothness benchmark: runs the preset missions on both sites over a few seeds
  * and reports how long they take, how often machines met head-on, how long machines
- * stood waiting on the way, and how soon the loaders and excavator got to work.
+ * stood waiting on the way, how soon the loaders and excavator got to work, and how much
+ * energy the machines threw away braking (MJ: speed the engine had to build up again).
  *
  *   npx tsx scripts/traffic.ts [seeds=6]
  */
@@ -31,6 +32,7 @@ interface Row {
   stoppedTicks: number;
   firstLoad: number;
   digStart: number;
+  brakeMj: number;
 }
 
 function run(site: SiteId, prompt: string, seed: number): Row {
@@ -60,11 +62,12 @@ function run(site: SiteId, prompt: string, seed: number): Row {
       if (/yield|pulling aside|backing|Making room/i.test(e.text)) waits++;
     }
   }
-  return { done: sim.mission?.doneTick ?? -1, headOn, waits, stoppedTicks, firstLoad, digStart };
+  const brakeMj = sim.machines.reduce((a, m) => a + m.stats.brakeMj, 0);
+  return { done: sim.mission?.doneTick ?? -1, headOn, waits, stoppedTicks, firstLoad, digStart, brakeMj };
 }
 
 const fmt = (n: number) => (n < 0 ? "  –" : String(Math.round(n)).padStart(5));
-let total = { done: 0, headOn: 0, waits: 0, stoppedTicks: 0 };
+let total = { done: 0, headOn: 0, waits: 0, stoppedTicks: 0, brakeMj: 0 };
 for (const site of ["quarry", "mine"] as const) {
   for (const prompt of MISSIONS[site]) {
     const rows = Array.from({ length: SEEDS }, (_, i) => run(site, prompt, i + 1));
@@ -72,9 +75,9 @@ for (const site of ["quarry", "mine"] as const) {
     const done = avg((r) => (r.done < 0 ? 20000 : r.done));
     const unfinished = rows.filter((r) => r.done < 0).length;
     console.log(
-      `${site.padEnd(6)} ${prompt.slice(0, 44).padEnd(44)} done ${fmt(done / 10)} s${unfinished ? ` (${unfinished} unfinished)` : ""}  head-on ${avg((r) => r.headOn).toFixed(1).padStart(4)}  yields ${avg((r) => r.waits).toFixed(1).padStart(4)}  stopped ${fmt(avg((r) => r.stoppedTicks) / 10)} s  1st load ${fmt(avg((r) => r.firstLoad) / 10)} s  dig ${fmt(avg((r) => r.digStart) / 10)} s`,
+      `${site.padEnd(6)} ${prompt.slice(0, 44).padEnd(44)} done ${fmt(done / 10)} s${unfinished ? ` (${unfinished} unfinished)` : ""}  head-on ${avg((r) => r.headOn).toFixed(1).padStart(4)}  yields ${avg((r) => r.waits).toFixed(1).padStart(4)}  stopped ${fmt(avg((r) => r.stoppedTicks) / 10)} s  1st load ${fmt(avg((r) => r.firstLoad) / 10)} s  dig ${fmt(avg((r) => r.digStart) / 10)} s  braking ${fmt(avg((r) => r.brakeMj))} MJ`,
     );
-    total = { done: total.done + done, headOn: total.headOn + avg((r) => r.headOn), waits: total.waits + avg((r) => r.waits), stoppedTicks: total.stoppedTicks + avg((r) => r.stoppedTicks) };
+    total = { done: total.done + done, headOn: total.headOn + avg((r) => r.headOn), waits: total.waits + avg((r) => r.waits), stoppedTicks: total.stoppedTicks + avg((r) => r.stoppedTicks), brakeMj: total.brakeMj + avg((r) => r.brakeMj) };
   }
 }
-console.log(`TOTAL  done ${(total.done / 10).toFixed(0)} s  head-on ${total.headOn.toFixed(1)}  yields ${total.waits.toFixed(1)}  stopped ${(total.stoppedTicks / 10).toFixed(0)} machine-s`);
+console.log(`TOTAL  done ${(total.done / 10).toFixed(0)} s  head-on ${total.headOn.toFixed(1)}  yields ${total.waits.toFixed(1)}  stopped ${(total.stoppedTicks / 10).toFixed(0)} machine-s  braking ${total.brakeMj.toFixed(0)} MJ`);

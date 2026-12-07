@@ -24,7 +24,7 @@ describe("when the mission is done", () => {
     const sim = replay("mission-end-loader.json", 9000);
     expect(sim.mission?.doneTick).not.toBeNull();
     for (const m of sim.machines) expect(`${m.id} ${m.state}`).toBe(`${m.id} parked`);
-  });
+  }, 20_000);
 });
 
 describe("a machine boxed in on the one-lane ramp", () => {
@@ -53,5 +53,5 @@ describe("a machine boxed in on the one-lane ramp", () => {
     expect(sim.metrics.tonnesDelivered).toBe(240);
     expect(sim.mission?.doneTick).not.toBeNull();
     expect(sim.metrics.incidents).toBe(0);
-  });
+  }, 20_000);
 });

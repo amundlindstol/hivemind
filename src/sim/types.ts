@@ -178,7 +178,15 @@ export interface Machine {
   /** Last human-readable explanation of what the machine is doing. */
   thought: string;
   /** stateTicks counts ticks per state while a mission is running (for the productivity view). */
-  stats: { distance: number; tonnes: number; trips: number; estops: number; stateTicks: Partial<Record<MachineState, number>> };
+  stats: {
+    distance: number;
+    tonnes: number;
+    trips: number;
+    estops: number;
+    stateTicks: Partial<Record<MachineState, number>>;
+    /** Kinetic energy thrown away by braking, MJ (the engine had to put it in first). */
+    brakeMj: number;
+  };
 }
 
 export type TaskStatus = "blocked" | "open" | "active" | "done" | "failed" | "cancelled";

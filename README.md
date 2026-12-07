@@ -9,7 +9,7 @@ validated task graph. Deterministic code runs the fleet. A fast decision engine
 handles ambiguous moments, and anything it isn't confident about goes to you, the
 remote operator.
 
-![The console mid-showcase: the excavator clears a rockfall that a truck just reported, while haulers keep cycling](docs/screenshot.png)
+![The console mid-showcase: the excavator digs out a rockfall a truck just reported and T1 comes to carry the rock away, while the other haulers drive smooth routes around it](docs/screenshot.png)
 
 ```
 "Clear the rockfall on the north road and haul 240 t of gravel from pile A
@@ -247,6 +247,8 @@ published site itself is public either way.)
   it rolls into its mouth, and steps aside if it stands where one is coming out.
   Machines look three cells ahead and brake gently for whatever is in the way, and
   routes charge for every turn, so they drive in smooth lines without zigzags.
+  Behind a slower machine they settle in at its speed two cells back instead of
+  catching up and braking again; `npm run traffic` reports the energy lost braking.
 - **Decisions tab:** every decision with engine, latency, cost, and the rule engine's
   shadow answer for comparison. Below it, **calibration**: each engine answers the 21
   hand-labelled cases and a reliability diagram shows whether its stated confidence
